@@ -128,6 +128,12 @@ brew install mdbtools
 port install mdbtools
 ```
 
+### openSUSE Tumbleweed
+
+```bash
+zypper install mdbtools
+```
+
 ### From source
 
 If you have cloned the Git repository, you will first need to generate the
