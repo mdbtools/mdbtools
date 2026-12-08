@@ -116,6 +116,12 @@ Latest version is available at https://github.com/mdbtools/mdbtools
 apt install mdbtools
 ```
 
+### Fedora
+
+```
+dnf install mdbtools
+```
+
 ### Homebrew
 
 ```bash
