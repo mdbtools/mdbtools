@@ -419,8 +419,8 @@ void mdb_iconv_init(MdbHandle *mdb)
 
 #ifdef HAVE_ICONV
 	if (!IS_JET3(mdb)) {
-		mdb->iconv_out = iconv_open("UCS-2LE", iconv_code);
-		mdb->iconv_in = iconv_open(iconv_code, "UCS-2LE");
+		mdb->iconv_out = iconv_open("UTF-16LE", iconv_code);
+		mdb->iconv_in = iconv_open(iconv_code, "UTF-16LE");
 	} else {
 		/* check environment variable */
 		const char *jet3_iconv_code = getenv("MDB_JET3_CHARSET");

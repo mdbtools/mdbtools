@@ -141,6 +141,8 @@ jobs:
           install: >-
             autotools
             base-devel
+            bison
+            flex
             gcc
             git
             glib2-devel
