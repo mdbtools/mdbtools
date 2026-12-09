@@ -1,3 +1,9 @@
+Unreleased
+==========
+
+libmdb:
+* Read and write supplementary Unicode characters in Jet 4 and ACE text when iconv is enabled.
+
 Version 1.0.0
 =============
 
