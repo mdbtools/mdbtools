@@ -1,0 +1,16 @@
+CREATE TABLE `Products`
+ (
+	`ProductID`			INTEGER, 
+	`ProductName`			varchar NOT NULL, 
+	`SupplierID`			INTEGER, 
+	`CategoryID`			INTEGER, 
+	`QuantityPerUnit`			varchar, 
+	`UnitPrice`			REAL DEFAULT 0, 
+	`UnitsInStock`			INTEGER DEFAULT 0, 
+	`UnitsOnOrder`			INTEGER DEFAULT 0, 
+	`ReorderLevel`			INTEGER DEFAULT 0, 
+	`Discontinued`			INTEGER NOT NULL DEFAULT FALSE
+	, PRIMARY KEY (`ProductID`)
+	, FOREIGN KEY (`CategoryID`) REFERENCES `Categories` (`CategoryID`)
+	, FOREIGN KEY (`SupplierID`) REFERENCES `Suppliers` (`SupplierID`)
+);
