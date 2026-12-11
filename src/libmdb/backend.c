@@ -1078,6 +1078,130 @@ mdb_get_relationships(MdbHandle *mdb, const gchar *dbnamespace, const char* tabl
 	return (char *)text;
 }
 
+/*
+ * Returns true if str is a plain decimal number such as 0, -1 or 2.5
+ */
+static int
+is_numeric_literal(const char *str)
+{
+	int digits = 0;
+
+	if (*str == '-' || *str == '+')
+		str++;
+	while (*str >= '0' && *str <= '9') {
+		str++;
+		digits++;
+	}
+	if (*str == '.') {
+		str++;
+		while (*str >= '0' && *str <= '9') {
+			str++;
+			digits++;
+		}
+	}
+	return digits > 0 && *str == '\0';
+}
+
+/*
+ * Parses an Access string literal such as "abc" or "say ""hi""" and returns
+ * its value in a newly allocated string, or NULL if str is not exactly one
+ * string literal.
+ */
+static gchar *
+parse_string_literal(const char *str)
+{
+	size_t len = strlen(str);
+	gchar *value, *out;
+	size_t i;
+
+	if (len < 2 || str[0] != '"' || str[len-1] != '"')
+		return NULL;
+	out = value = g_malloc(len - 1);
+	for (i = 1; i < len - 1; i++) {
+		if (str[i] == '"') {
+			/* a quote inside the literal must be doubled */
+			if (i + 1 >= len - 1 || str[i+1] != '"') {
+				g_free(value);
+				return NULL;
+			}
+			i++;
+		}
+		*out++ = str[i];
+	}
+	*out = '\0';
+	return value;
+}
+
+/*
+ * Writes " DEFAULT <value>" for a column's DefaultValue property, or writes
+ * nothing and prints a warning if the value can't be translated.
+ *
+ * DefaultValue comes from the database file, so only values that can be
+ * written as a SQL literal or a known function are exported: an Access
+ * expression is usually not valid SQL, and a crafted value could otherwise
+ * add arbitrary statements to the generated schema.
+ */
+static void
+print_default_value(FILE *outfile, MdbHandle *mdb, MdbColumn *col, const char *defval)
+{
+	gchar *value, *str;
+	size_t len;
+	int done = 1;
+
+	/* Access stores some defaults as expressions, e.g. "=No" */
+	while (*defval == ' ' || *defval == '\t')
+		defval++;
+	if (*defval == '=')
+		defval++;
+	while (*defval == ' ' || *defval == '\t')
+		defval++;
+	value = g_strdup(defval);
+	len = strlen(value);
+	while (len > 0 && (value[len-1] == ' ' || value[len-1] == '\t'))
+		value[--len] = '\0';
+
+	if ((str = parse_string_literal(value))) {
+		/* MySQL, and PostgreSQL with standard_conforming_strings off,
+		 * treat a backslash as an escape character in strings, which
+		 * quote_with_squotes doesn't handle */
+		if (strchr(str, '\\') && mdb->backend_name &&
+				(!strcmp(mdb->backend_name, "mysql") || !strcmp(mdb->backend_name, "postgres"))) {
+			done = 0;
+		} else {
+			gchar *escaped = quote_with_squotes(str);
+			fputs(" DEFAULT ", outfile);
+			fputs(escaped, outfile);
+			g_free(escaped);
+		}
+		g_free(str);
+	} else if (!g_ascii_strcasecmp(value, "Yes") || !g_ascii_strcasecmp(value, "True")) {
+		fputs(" DEFAULT TRUE", outfile);
+	} else if (!g_ascii_strcasecmp(value, "No") || !g_ascii_strcasecmp(value, "False")) {
+		fputs(" DEFAULT FALSE", outfile);
+	} else if (!g_ascii_strcasecmp(value, "Null")) {
+		fputs(" DEFAULT NULL", outfile);
+	} else if (!g_ascii_strcasecmp(value, "date()")) {
+		fputs(" DEFAULT ", outfile);
+		if (mdb_col_is_shortdate(col))
+			fputs(mdb->default_backend->short_now, outfile);
+		else
+			fputs(mdb->default_backend->long_now, outfile);
+	} else if (!g_ascii_strcasecmp(value, "now()")) {
+		fputs(" DEFAULT ", outfile);
+		fputs(mdb->default_backend->long_now, outfile);
+	} else if (is_numeric_literal(value)) {
+		fputs(" DEFAULT ", outfile);
+		fputs(value, outfile);
+	} else {
+		done = 0;
+	}
+
+	if (!done)
+		fprintf(stderr, "Warning: ignoring unsupported default value of column %s.%s\n",
+			col->table->name, col->name);
+	g_free(value);
+}
+
 static void
 generate_table_schema(FILE *outfile, MdbCatalogEntry *entry, char *dbnamespace, guint32 export_options)
 {
@@ -1165,31 +1289,9 @@ generate_table_schema(FILE *outfile, MdbCatalogEntry *entry, char *dbnamespace, 
 			if (col->props) {
 				gchar *defval = g_hash_table_lookup(col->props->hash, "DefaultValue");
 				if (defval) {
-					size_t def_len = strlen(defval);
-					fputs(" DEFAULT ", outfile);
-					/* ugly hack to detect the type */
-					if (defval[0]=='"' && defval[def_len-1]=='"') {
-						/* this is a string */
-						gchar *output_default = malloc(def_len-1);
-						gchar *output_default_escaped;
-						memcpy(output_default, defval+1, def_len-2);
-						output_default[def_len-2] = 0;
-						output_default_escaped = quote_with_squotes(output_default);
-						fputs(output_default_escaped, outfile);
-						g_free(output_default_escaped);
-						free(output_default);
-					} else if (!strcmp(defval, "Yes"))
-						fputs("TRUE", outfile);
-					else if (!strcmp(defval, "No"))
-						fputs("FALSE", outfile);
-					else if (!g_ascii_strcasecmp(defval, "date()")) {
-						if (mdb_col_is_shortdate(col))
-							fputs(mdb->default_backend->short_now, outfile);
-						else
-							fputs(mdb->default_backend->long_now, outfile);
-					}
-					else
-						fputs(defval, outfile);
+					print_default_value(outfile, mdb, col, defval);
+					/* a skipped default is left out, not replaced by the
+					 * boolean DEFAULT FALSE below */
 					done = 1;
 				}
 			}

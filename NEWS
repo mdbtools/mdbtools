@@ -3,6 +3,7 @@ Unreleased
 
 libmdb:
 * Read and write supplementary Unicode characters in Jet 4 and ACE text when iconv is enabled.
+* `mdb-schema --default-values`: fix a crash on a default value of `"`, and skip with a warning any default that isn't a SQL literal or a known function instead of copying it verbatim, which could put arbitrary SQL in the schema.
 
 Version 1.0.0
 =============
