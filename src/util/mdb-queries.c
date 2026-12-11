@@ -110,16 +110,16 @@ int main (int argc, char **argv) {
 	GPtrArray *sources = NULL;
 	GPtrArray *joins = NULL;
 	QueryJoin *join;
-	char *sql_predicate = malloc(bind_size);
-	char *sql_columns = malloc(bind_size);
-	char *sql_where = malloc(bind_size);
-	char *sql_grouping = malloc(bind_size);
-	char *sql_having = malloc(bind_size);
-	char *sql_sorting = malloc(bind_size);
-	char *sql_insert = malloc(bind_size);
-	char *sql_into = malloc(bind_size);
-	char *sql_target = malloc(bind_size);
-	char *sql_target_columns = malloc(bind_size);
+	GString *sql_predicate = NULL;
+	GString *sql_columns = NULL;
+	GString *sql_where = NULL;
+	GString *sql_grouping = NULL;
+	GString *sql_having = NULL;
+	GString *sql_sorting = NULL;
+	GString *sql_insert = NULL;
+	GString *sql_into = NULL;
+	GString *sql_target = NULL;
+	GString *sql_target_columns = NULL;
 	GString *sql_parameters = NULL;
 	GString *xtab_value = NULL, *xtab_rows = NULL, *xtab_pivot = NULL, *xtab_grouping = NULL;
 	GPtrArray *union_parts = NULL;
@@ -228,9 +228,16 @@ int main (int argc, char **argv) {
 
 				sources = g_ptr_array_new();
 				joins = g_ptr_array_new();
-				sql_predicate[0] = sql_columns[0] = sql_where[0] = '\0';
-				sql_grouping[0] = sql_having[0] = sql_sorting[0] = '\0';
-				sql_insert[0] = sql_into[0] = sql_target[0] = sql_target_columns[0] = '\0';
+				sql_predicate = g_string_new("");
+				sql_columns = g_string_new("");
+				sql_where = g_string_new("");
+				sql_grouping = g_string_new("");
+				sql_having = g_string_new("");
+				sql_sorting = g_string_new("");
+				sql_insert = g_string_new("");
+				sql_into = g_string_new("");
+				sql_target = g_string_new("");
+				sql_target_columns = g_string_new("");
 				sql_parameters = g_string_new("");
 				xtab_value = g_string_new("");
 				xtab_rows = g_string_new("");
@@ -245,7 +252,7 @@ int main (int argc, char **argv) {
 						switch(atoi(attribute)) {
 							case 1:		// query type; Name1 = destination table for make-table/append
 								query_type = flagint;
-								strcpy(sql_target,name1);
+								g_string_assign(sql_target,name1);
 								break;
 							case 2:		// parameter: Name1 = name, Flag = data type
 								mdb_append_parameter(sql_parameters, name1, flagint);
@@ -253,15 +260,15 @@ int main (int argc, char **argv) {
 							case 3:		// predicate; Name1 = TOP value
 								select_flags = flagint;
 								if (flagint & QUERY_FLAG_DISTINCTROW) {
-									strcpy(sql_predicate, " DISTINCTROW");
+									g_string_assign(sql_predicate, " DISTINCTROW");
 								} else if (flagint & QUERY_FLAG_DISTINCT) {
-									strcpy(sql_predicate, " DISTINCT");
+									g_string_assign(sql_predicate, " DISTINCT");
 								}
 								if (flagint & (QUERY_FLAG_TOP | QUERY_FLAG_PERCENT)) {
-									strcat(sql_predicate, " TOP ");
-									strcat(sql_predicate, name1);
+									g_string_append(sql_predicate, " TOP ");
+									g_string_append(sql_predicate, name1);
 									if (flagint & QUERY_FLAG_PERCENT) {
-										strcat(sql_predicate, " PERCENT");
+										g_string_append(sql_predicate, " PERCENT");
 									}
 								}
 								break;
@@ -280,10 +287,7 @@ int main (int argc, char **argv) {
 								} else {
 									column = g_strdup(expression);
 								}
-								if(strcmp(sql_columns,"") != 0) {
-									strcat(sql_columns,",");
-								}
-								strcat(sql_columns,column);
+								mdb_append_list_item(sql_columns, column);
 								// crosstab queries: Flag = role of the column
 								if(flagint == QUERY_CROSSTAB_PIVOT) {
 									mdb_append_list_item(xtab_pivot, expression);
@@ -295,10 +299,12 @@ int main (int argc, char **argv) {
 								g_free(column);
 								if(strcmp(name2,"") != 0) {
 									// Name2 = destination column (append query)
-									if(strcmp(sql_target_columns,"") != 0) {
-										strcat(sql_target_columns,",");
+									if(sql_target_columns->len) {
+										g_string_append(sql_target_columns,",");
 									}
-									sprintf(sql_target_columns+strlen(sql_target_columns),"[%s]",name2);
+									g_string_append(sql_target_columns,"[");
+									g_string_append(sql_target_columns,name2);
+									g_string_append(sql_target_columns,"]");
 								}
 								break;
 							case 7:		// join: Name1, Name2 = tables (or aliases), Flag = join type
@@ -310,33 +316,27 @@ int main (int argc, char **argv) {
 								g_ptr_array_add(joins, join);
 								break;
 							case 8:		// where clause
-								strcpy(sql_where," WHERE ");
-								strcat(sql_where,expression);
+								g_string_assign(sql_where," WHERE ");
+								g_string_append(sql_where,expression);
 								break;
 							case 9:		// group by
-								if(strcmp(sql_grouping,"") == 0) {
-									strcpy(sql_grouping," GROUP BY ");
-								} else {
-									strcat(sql_grouping,",");
-								}
-								strcat(sql_grouping,expression);
+								g_string_append(sql_grouping,
+									sql_grouping->len ? "," : " GROUP BY ");
+								g_string_append(sql_grouping,expression);
 								if(flagint != QUERY_CROSSTAB_PIVOT) {
 									mdb_append_list_item(xtab_grouping, expression);
 								}
 								break;
 							case 10:		// having clause
-								strcpy(sql_having," HAVING ");
-								strcat(sql_having,expression);
+								g_string_assign(sql_having," HAVING ");
+								g_string_append(sql_having,expression);
 								break;
 							case 11:		// sorting; Name1 = "D" for descending
-								if(strcmp(sql_sorting,"") == 0) {
-									strcpy(sql_sorting,"ORDER BY ");
-								} else {
-									strcat(sql_sorting,",");
-								}
-								strcat(sql_sorting,expression);
+								g_string_append(sql_sorting,
+									sql_sorting->len ? "," : "ORDER BY ");
+								g_string_append(sql_sorting,expression);
 								if(strcmp(name1,"D") == 0) {
-									strcat(sql_sorting," DESC");
+									g_string_append(sql_sorting," DESC");
 								}
 								break;
 						}
@@ -351,22 +351,29 @@ int main (int argc, char **argv) {
 
 				/* append (INSERT INTO ... SELECT) and make-table (SELECT ... INTO) queries */
 				if(query_type == 3) {
-					sprintf(sql_insert,"INSERT INTO [%s] ",sql_target);
-					if(strcmp(sql_target_columns,"") != 0) {
-						sprintf(sql_insert+strlen(sql_insert),"(%s) ",sql_target_columns);
+					g_string_append(sql_insert,"INSERT INTO [");
+					g_string_append(sql_insert,sql_target->str);
+					g_string_append(sql_insert,"] ");
+					if(sql_target_columns->len) {
+						g_string_append(sql_insert,"(");
+						g_string_append(sql_insert,sql_target_columns->str);
+						g_string_append(sql_insert,") ");
 					}
 				} else if(query_type == 2) {
-					sprintf(sql_into," INTO [%s]",sql_target);
+					g_string_append(sql_into," INTO [");
+					g_string_append(sql_into,sql_target->str);
+					g_string_append(sql_into,"]");
 				}
 
 				if(select_flags & QUERY_FLAG_SELECT_STAR) {
 					/* "output all fields" */
-					if(strcmp(sql_columns,"") != 0) {
-						memmove(sql_columns+2, sql_columns, strlen(sql_columns)+1);
-						memcpy(sql_columns, "*,", 2);
-					} else {
-						strcpy(sql_columns, "*");
+					GString *all_fields = g_string_new("*");
+					if(sql_columns->len) {
+						g_string_append(all_fields, ",");
+						g_string_append(all_fields, sql_columns->str);
 					}
+					g_string_free(sql_columns, TRUE);
+					sql_columns = all_fields;
 				}
 
 				if(sql_parameters->len) {
@@ -385,18 +392,28 @@ int main (int argc, char **argv) {
 							fputs((select_flags & QUERY_FLAG_DISTINCT) ? " UNION " : " UNION ALL ", stdout);
 						fputs(sql_union, stdout);
 					}
-					fprintf(stdout," %s\n",sql_sorting);
+					fprintf(stdout," %s\n",sql_sorting->str);
 				} else if(query_type == 6) {
 					/* crosstab query */
 					fprintf(stdout,"TRANSFORM %s SELECT%s %s FROM %s%s%s%s%s%s%s PIVOT %s\n",
-						xtab_value->str,sql_predicate,xtab_rows->str,sql_tables,sql_where,
+						xtab_value->str,sql_predicate->str,xtab_rows->str,sql_tables,sql_where->str,
 						xtab_grouping->len ? " GROUP BY " : "",xtab_grouping->str,
-						sql_having,sql_sorting[0] ? " " : "",sql_sorting,xtab_pivot->str);
+						sql_having->str,sql_sorting->len ? " " : "",sql_sorting->str,xtab_pivot->str);
 				} else {
-					fprintf(stdout,"%sSELECT%s %s%s FROM %s%s%s%s %s%s\n",sql_insert,sql_predicate,sql_columns,sql_into,sql_tables,sql_where,sql_grouping,sql_having,sql_sorting,
+					fprintf(stdout,"%sSELECT%s %s%s FROM %s%s%s%s %s%s\n",sql_insert->str,sql_predicate->str,sql_columns->str,sql_into->str,sql_tables,sql_where->str,sql_grouping->str,sql_having->str,sql_sorting->str,
 						(select_flags & QUERY_FLAG_OWNERACCESS) ? " WITH OWNERACCESS OPTION" : "");
 				}
 
+				g_string_free(sql_predicate, TRUE);
+				g_string_free(sql_columns, TRUE);
+				g_string_free(sql_where, TRUE);
+				g_string_free(sql_grouping, TRUE);
+				g_string_free(sql_having, TRUE);
+				g_string_free(sql_sorting, TRUE);
+				g_string_free(sql_insert, TRUE);
+				g_string_free(sql_into, TRUE);
+				g_string_free(sql_target, TRUE);
+				g_string_free(sql_target_columns, TRUE);
 				g_string_free(sql_parameters, TRUE);
 				g_string_free(xtab_value, TRUE);
 				g_string_free(xtab_rows, TRUE);
