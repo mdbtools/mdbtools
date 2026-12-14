@@ -638,12 +638,16 @@ mdb_index_unpack_bitmap(MdbHandle *mdb, MdbIndexPage *ipg)
 		//fprintf(stdout, "%d %d %d %d\n", mask_pos, mask_bit, mask_byte, len);
 
 		start += len;
-		if (mask_pos < jet_start) ipg->idx_starts[elem++]=start;
+		if (mask_pos < jet_start) {
+			if (elem >= (int)(sizeof(ipg->idx_starts) / sizeof(ipg->idx_starts[0])) - 1)
+				break;
+			ipg->idx_starts[elem++] = start;
+		}
 
 	} while (mask_pos < jet_start);
 
 	/* if we zero the next element, so we don't pick up the last pages starts*/
-	ipg->idx_starts[elem]=0;
+	ipg->idx_starts[elem] = 0;
 
 	return elem;
 }
@@ -663,7 +667,12 @@ mdb_index_find_next_on_page(MdbHandle *mdb, MdbIndexPage *ipg)
 	}
 
 	
-	if (ipg->idx_starts[ipg->start_pos + 1]==0) return 0; 
+	if (ipg->start_pos < 0 ||
+	    (size_t)ipg->start_pos + 1 >= sizeof(ipg->idx_starts) / sizeof(ipg->idx_starts[0]) ||
+	    ipg->idx_starts[ipg->start_pos + 1] == 0)
+		return 0;
+	if (ipg->idx_starts[ipg->start_pos + 1] <= ipg->idx_starts[ipg->start_pos])
+		return 0;
 	ipg->len = ipg->idx_starts[ipg->start_pos+1] - ipg->idx_starts[ipg->start_pos];
 	ipg->start_pos++;
 	//fprintf(stdout, "Start pos %d\n", ipg->start_pos);
@@ -834,6 +843,7 @@ mdb_index_find_next(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain, guint32
 	guint32 pg_row;
 
 	ipg = mdb_index_read_bottom_pg(mdb, idx, chain);
+	if (!ipg) return 0;
 
 	/*
 	 * loop while the sargs don't match
@@ -867,22 +877,35 @@ mdb_index_find_next(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain, guint32
 					return 0;
 			}
 		}
+		if (ipg->len < 4 || ipg->offset + ipg->len > mdb->fmt->pg_size)
+			return 0;
 		pg_row = mdb_get_int32_msb(mdb->pg_buf, ipg->offset + ipg->len - 4);
 		*row = pg_row & 0xff;
 		*pg = pg_row >> 8;
+		if (idx->num_keys < 1 || idx->key_col_num[0] < 1 ||
+		    (guint)idx->key_col_num[0] > idx->table->num_cols)
+			return 0;
 		//printf("row = %d pg = %lu ipg->pg = %lu offset = %lu len = %d\n", *row, *pg, ipg->pg, ipg->offset, ipg->len);
 		col=g_ptr_array_index(idx->table->columns,idx->key_col_num[0]-1);
 		idx_sz = mdb_col_fixed_size(col);
 		/* handle compressed indexes, single key indexes only? */
 		if (idx_sz<0) idx_sz = ipg->len - (ipg->start_pos==1?5:4); // Length from Index - the 4 trailing bytes (data page/row), Skip flags on first page
+		if (idx_sz < 0 || (size_t)idx_sz > sizeof(ipg->cache_value))
+			return 0;
 		compress_bytes = mdb_get_int16(mdb->pg_buf, IS_JET3(mdb)?0x14:0x18);
 		if (idx->num_keys==1 && idx_sz>0 && compress_bytes > 1 && ipg->start_pos>1 /*ipg->len - 4 < idx_sz*/) {
+			if ((size_t)(compress_bytes - 1) + (size_t)ipg->len > sizeof(ipg->cache_value))
+				return 0;
 			//printf("short index found\n");
 			//mdb_buffer_dump(ipg->cache_value, 0, idx_sz);
 			memcpy(&ipg->cache_value[compress_bytes-1], &mdb->pg_buf[ipg->offset], ipg->len);
 			//mdb_buffer_dump(ipg->cache_value, 0, idx_sz);
 		} else {
+			if (ipg->len < 4 + idx_sz)
+				return 0;
 			idx_start = ipg->offset + (ipg->len - 4 - idx_sz);
+			if (idx_start < 0 || idx_start + idx_sz > mdb->fmt->pg_size)
+				return 0;
 			memcpy(ipg->cache_value, &mdb->pg_buf[idx_start], idx_sz);
 		}
 
