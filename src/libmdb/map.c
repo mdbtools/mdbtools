@@ -54,6 +54,9 @@ mdb_map_find_next1(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guin
 	* map_ind gives us the starting usage_map entry
 	* offset gives us a page offset into the bitmap
 	*/
+	if (map_sz < 5) {
+		return 0;
+	}
 	usage_bitlen = (mdb->fmt->pg_size - 4) * 8;
 	max_map_pgs = (map_sz - 1) / 4;
 	map_ind = (start_pg + 1) / usage_bitlen;
@@ -88,6 +91,9 @@ mdb_map_find_next1(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guin
 gint32
 mdb_map_find_next(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guint32 start_pg)
 {
+	if (!map || map_sz < 1) {
+		return -1;
+	}
 	if (map[0] == 0) {
 		return mdb_map_find_next0(mdb, map, map_sz, start_pg);
 	} else if (map[0] == 1) {
