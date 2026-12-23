@@ -251,6 +251,12 @@ mdb_crack_row(MdbTableDef *table, int row_start, size_t row_size, MdbField *fiel
         }
 	}
 
+	if (row_var_cols > row_cols) {
+		fprintf(stderr, "warning: Invalid page buffer detected in mdb_crack_row.\n");
+		g_free(var_col_offsets);
+		return -1;
+	}
+
 	fixed_cols_found = 0;
 	row_fixed_cols = row_cols - row_var_cols;
 
@@ -268,6 +274,20 @@ mdb_crack_row(MdbTableDef *table, int row_start, size_t row_size, MdbField *fiel
 		fields[i].is_fixed = col->is_fixed;
 		byte_num = col->col_num / 8;
 		bit_num = col->col_num % 8;
+		/* col_num comes from the table definition and may point
+		 * past the nullmask this row actually carries (which is
+		 * sized by row_cols, e.g. a column added after this row
+		 * was written, or a corrupt definition); reading it
+		 * would read past the row, and past the page buffer
+		 * for a row at the end of a page. Such a column is
+		 * absent from the row, so treat it as NULL. */
+		if (col->col_num < 0 || byte_num >= bitmask_sz) {
+			fields[i].start = 0;
+			fields[i].value = NULL;
+			fields[i].siz = 0;
+			fields[i].is_null = 1;
+			continue;
+		}
 		/* logic on nulls is reverse, 1 is not null, 0 is null */
 		fields[i].is_null = nullmask[byte_num] & (1 << bit_num) ? 0 : 1;
 
