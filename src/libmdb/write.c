@@ -268,8 +268,11 @@ mdb_crack_row(MdbTableDef *table, int row_start, size_t row_size, MdbField *fiel
 		fields[i].is_fixed = col->is_fixed;
 		byte_num = col->col_num / 8;
 		bit_num = col->col_num % 8;
-		/* logic on nulls is reverse, 1 is not null, 0 is null */
-		fields[i].is_null = nullmask[byte_num] & (1 << bit_num) ? 0 : 1;
+		/* logic on nulls is reverse, 1 is not null, 0 is null.
+		 * col_num comes from the table definition and may point
+		 * past the row's null mask; treat such columns as null. */
+		fields[i].is_null = (byte_num < bitmask_sz &&
+			(nullmask[byte_num] & (1 << bit_num))) ? 0 : 1;
 
 		if ((fields[i].is_fixed)
 		 && (fixed_cols_found < row_fixed_cols)) {
@@ -346,7 +349,7 @@ mdb_pack_row4(MdbTableDef *table, unsigned char *row_buffer, unsigned int num_fi
 	for (i=0;i<num_fields;i++) {
 		if (fields[i].is_fixed) {
 			fields[i].offset = pos;
-			if (!fields[i].is_null) {
+			if (!fields[i].is_null && fields[i].siz > 0) {
 				memcpy(&row_buffer[pos], fields[i].value, fields[i].siz);
 			}
 			pos += fields[i].siz;
@@ -362,7 +365,7 @@ mdb_pack_row4(MdbTableDef *table, unsigned char *row_buffer, unsigned int num_fi
 		if (!fields[i].is_fixed) {
 			var_cols++;
 			fields[i].offset = pos;
-			if (! fields[i].is_null) {
+			if (! fields[i].is_null && fields[i].siz > 0) {
 				memcpy(&row_buffer[pos], fields[i].value, fields[i].siz);
 				pos += fields[i].siz;
 			}
@@ -402,7 +405,7 @@ mdb_pack_row3(MdbTableDef *table, unsigned char *row_buffer, unsigned int num_fi
 	for (i=0;i<num_fields;i++) {
 		if (fields[i].is_fixed) {
 			fields[i].offset = pos;
-			if (!fields[i].is_null) {
+			if (!fields[i].is_null && fields[i].siz > 0) {
 				memcpy(&row_buffer[pos], fields[i].value, fields[i].siz);
 			}
 			pos += fields[i].siz;
@@ -418,7 +421,7 @@ mdb_pack_row3(MdbTableDef *table, unsigned char *row_buffer, unsigned int num_fi
 		if (!fields[i].is_fixed) {
 			var_cols++;
 			fields[i].offset = pos;
-			if (! fields[i].is_null) {
+			if (! fields[i].is_null && fields[i].siz > 0) {
 				memcpy(&row_buffer[pos], fields[i].value, fields[i].siz);
 				pos += fields[i].siz;
 			}
@@ -461,6 +464,25 @@ mdb_pack_row3(MdbTableDef *table, unsigned char *row_buffer, unsigned int num_fi
 int
 mdb_pack_row(MdbTableDef *table, unsigned char *row_buffer, int unsigned num_fields, MdbField *fields)
 {
+	/* Every caller packs into a MDB_PGSIZE buffer. Compute an upper
+	 * bound on the packed size first and refuse rows that cannot fit,
+	 * instead of writing past the end of the caller's buffer. */
+	{
+		unsigned int i;
+		size_t total = 2 + (num_fields + 7) / 8;
+		for (i = 0; i < num_fields; i++) {
+			if (fields[i].siz < 0)
+				return -1;
+			if (fields[i].is_fixed || !fields[i].is_null)
+				total += (size_t)fields[i].siz;
+			if (!fields[i].is_fixed)
+				total += 2; /* var column offset entry */
+			if (total > MDB_PGSIZE)
+				return -1;
+		}
+		if (total + 4 > MDB_PGSIZE)
+			return -1;
+	}
 	if (table->is_temp_table) {
 		unsigned int i;
 		for (i=0; i<num_fields; i++) {
@@ -608,6 +630,10 @@ mdb_insert_row(MdbTableDef *table, int num_fields, MdbField *fields)
 		return 0;
 	}
 	new_row_size = mdb_pack_row(table, row_buffer, num_fields, fields);
+	if (new_row_size < 0) {
+		fprintf(stderr, "Row is too large to fit on a page\n");
+		return 0;
+	}
 	if (mdb_get_option(MDB_DEBUG_WRITE)) {
 		mdb_buffer_dump(row_buffer, 0, new_row_size);
 	}
@@ -647,6 +673,8 @@ mdb_add_row_to_pg(MdbTableDef *table, unsigned char *row_buffer, int new_row_siz
 	MdbHandle *mdb = entry->mdb;
 	MdbFormatConstants *fmt = mdb->fmt;
 
+	if (new_row_size < 0 || new_row_size > fmt->pg_size)
+		return 0;
 	if (table->is_temp_table) {
 		GPtrArray *pages = table->temp_table_pages;
 		if (pages->len == 0) {
@@ -707,7 +735,7 @@ mdb_update_row(MdbTableDef *table)
     MdbColumn *col;
     MdbCatalogEntry *entry = table->entry;
     MdbHandle *mdb = entry->mdb;
-    MdbField fields[256];
+    MdbField *fields;
     unsigned char row_buffer[4096];
 	size_t old_row_size, new_row_size;
     int num_fields;
@@ -738,9 +766,13 @@ mdb_update_row(MdbTableDef *table)
 			return 0;
 		}
 	}
+	/* num_cols comes from the table definition and is not capped
+	 * at the 255 columns Access itself allows */
+	fields = g_malloc0(sizeof(MdbField) * (table->num_cols ? table->num_cols : 1));
 	num_fields = mdb_crack_row(table, row_start, old_row_size, fields);
     if (num_fields == -1) {
 		fprintf(stderr, "Invalid row buffer, update will not occur\n");
+		g_free(fields);
         return 0;
     }
 
@@ -759,7 +791,12 @@ mdb_update_row(MdbTableDef *table)
 	}
 
 	new_row_size = mdb_pack_row(table, row_buffer, num_fields, fields);
-	if (mdb_get_option(MDB_DEBUG_WRITE)) 
+	g_free(fields);
+	if (new_row_size < 0) {
+		fprintf(stderr, "Row is too large to fit on a page, update will not occur\n");
+		return 0;
+	}
+	if (mdb_get_option(MDB_DEBUG_WRITE))
 		mdb_buffer_dump(row_buffer, 0, new_row_size);
 	if (new_row_size > (old_row_size + mdb_pg_get_freespace(mdb))) {
 		fprintf(stderr, "No space left on this page, update will not occur\n");
