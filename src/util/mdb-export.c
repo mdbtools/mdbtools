@@ -246,7 +246,19 @@ main(int argc, char **argv)
 			col = g_ptr_array_index(table->columns, i);
 			if (i)
 				fputs(delimiter, outfile);
-			fputs(col->name, outfile);
+			/* Column names come from the database file. Quote a
+			 * name that contains the delimiter, the quote char
+			 * or a line break, like text values are quoted, so
+			 * it cannot inject extra columns or rows. */
+			if (quote_text && (strstr(col->name, delimiter) ||
+			    strstr(col->name, quote_char) ||
+			    strchr(col->name, '\n') || strchr(col->name, '\r')))
+				mdb_print_col(outfile, col->name, 1, MDB_TEXT,
+					      strlen(col->name), quote_char,
+					      escape_char,
+					      bin_mode | export_flags);
+			else
+				fputs(col->name, outfile);
 		}
 		fputs(row_delimiter, outfile);
 	}
