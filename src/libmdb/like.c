@@ -41,8 +41,8 @@ int mdb_like_cmp(char *s, char *r)
 		case '\0':
 			return (s[0]=='\0');
 		case '_':
-			/* skip one character */
-			return mdb_like_cmp(&s[1],&r[1]);
+			/* skip one character, if there is one */
+			return s[0] != '\0' && mdb_like_cmp(&s[1],&r[1]);
 		case '%':
 			/* skip any number of characters */
 			/* the strlen(s)+1 is important so the next call can */
