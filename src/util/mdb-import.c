@@ -39,6 +39,9 @@ convert_field(MdbColumn *col, char *s, MdbField *field)
 
 	field->colnum = col->col_num;
 	field->is_fixed = col->is_fixed;
+	field->is_null = 0;
+	field->value = NULL;
+	field->siz = 0;
 	switch (col->col_type) {
 		case MDB_TEXT:
 			field->value = g_strdup(s);
@@ -108,43 +111,60 @@ prep_row(MdbTableDef *table, char *line, MdbField *fields, char *delim)
 {
 	MdbColumn *col;
 	char **sarray, *s;
-	unsigned int i;
+	unsigned int i, count = 0;
+	size_t len = strlen(line);
 
+	/* strip the trailing line ending so it is not a phantom field */
+	while (len && (line[len-1] == '\n' || line[len-1] == '\r'))
+		line[--len] = '\0';
 	/*
 	 * pull apart the row and turn it into something respectable
 	 */
 	g_strdelimit(line, delim, '\n');
 	sarray = g_strsplit (line, "\n", 0);
 	for (i=0; (s = sarray[i]); i++) {
-		if (!strlen(s)) continue;
 		if (i >= table->num_cols) {
 			fprintf(stderr, "Number of columns in file exceeds number in table.\n");
 			g_strfreev(sarray);
+			free_values(fields, count);
 			return 0;
+		}
+		col = g_ptr_array_index (table->columns, i);
+		if (!strlen(s)) {
+			/* empty field: NULL, not a stale field from a
+			 * previous row */
+			fields[i].colnum = col->col_num;
+			fields[i].is_fixed = col->is_fixed;
+			fields[i].is_null = 1;
+			fields[i].value = NULL;
+			fields[i].siz = 0;
+			count++;
+			continue;
 		}
 		if (s[0]=='"' && s[strlen(s)-1]=='"') {
 			s[strlen(s)-1] = '\0';
 			memmove(s+1, s, strlen(s));
 		}
 		printf("field = %s\n", s);
-		col = g_ptr_array_index (table->columns, i);
 		if (convert_field(col, s, &fields[i])) {
 			fprintf(stderr, "Format error in column %d\n", i+1);
 			g_strfreev(sarray);
+			free_values(fields, count);
 			return 0;
 		}
+		count++;
 	}
 	g_strfreev(sarray);
 
 	/*
 	 * verify number of columns in table against number in row
 	 */
-	if (i < table->num_cols) {
-		fprintf(stderr, "Row has %d columns, but table has %d\n", i, table->num_cols);
-		free_values(fields, i);
+	if (count < table->num_cols) {
+		fprintf(stderr, "Row has %d columns, but table has %d\n", count, table->num_cols);
+		free_values(fields, count);
 		return 0;
 	}
-	return i-1;
+	return count;
 }
 int
 main(int argc, char **argv)
@@ -157,7 +177,7 @@ main(int argc, char **argv)
 	int num_fields;
 	/* doesn't handle tables > 256 columns.  Can that happen? */
 	FILE *in;
-	char *delimiter;
+	char *delimiter = NULL;
 	int header_rows = 0;
 	int print_mdbver = 0;
 
