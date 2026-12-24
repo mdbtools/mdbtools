@@ -1168,7 +1168,7 @@ generate_table_schema(FILE *outfile, MdbCatalogEntry *entry, char *dbnamespace, 
 					size_t def_len = strlen(defval);
 					fputs(" DEFAULT ", outfile);
 					/* ugly hack to detect the type */
-					if (defval[0]=='"' && defval[def_len-1]=='"') {
+					if (def_len >= 2 && defval[0]=='"' && defval[def_len-1]=='"') {
 						/* this is a string */
 						gchar *output_default = malloc(def_len-1);
 						gchar *output_default_escaped;
