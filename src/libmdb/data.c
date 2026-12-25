@@ -17,10 +17,10 @@
  */
 
 #include "mdbtools.h"
+#include "mdbprivate.h"
 
 #include <time.h>
 
-#define OFFSET_MASK 0x1fff
 #define OLE_BUFFER_SIZE (MDB_BIND_SIZE*64)
 
 static int _mdb_attempt_bind(MdbHandle *mdb, 
@@ -259,7 +259,13 @@ mdb_xfer_bound_ole(MdbHandle *mdb, int start, MdbColumn *col, int len)
 	}
 #else
 	if (col->bind_ptr) {
-		memcpy(col->bind_ptr, mdb->pg_buf + start, MDB_MEMO_OVERHEAD);
+		/* a corrupt OLE value can be shorter than the overhead;
+		 * don't copy bytes past its end, pad with zeroes instead */
+		int n = len < MDB_MEMO_OVERHEAD ? len : MDB_MEMO_OVERHEAD;
+		if (n < 0)
+			n = 0;
+		memcpy(col->bind_ptr, mdb->pg_buf + start, n);
+		memset((char*)col->bind_ptr + n, 0, MDB_MEMO_OVERHEAD - n);
 	}
 	ret = MDB_MEMO_OVERHEAD;
 #endif

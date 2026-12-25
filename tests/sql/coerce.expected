@@ -48,6 +48,15 @@ count
 3
 1 Row retrieved
 The pattern of LIKE must be on its right
+count
+0
+1 Row retrieved
+count
+0
+1 Row retrieved
+count
+3
+1 Row retrieved
 Can't compare column Freight of type Currency with a date
 count
 830
