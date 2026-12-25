@@ -251,6 +251,12 @@ mdb_crack_row(MdbTableDef *table, int row_start, size_t row_size, MdbField *fiel
         }
 	}
 
+	if (row_var_cols > row_cols) {
+		fprintf(stderr, "warning: Invalid page buffer detected in mdb_crack_row.\n");
+		g_free(var_col_offsets);
+		return -1;
+	}
+
 	fixed_cols_found = 0;
 	row_fixed_cols = row_cols - row_var_cols;
 
@@ -268,11 +274,22 @@ mdb_crack_row(MdbTableDef *table, int row_start, size_t row_size, MdbField *fiel
 		fields[i].is_fixed = col->is_fixed;
 		byte_num = col->col_num / 8;
 		bit_num = col->col_num % 8;
-		/* logic on nulls is reverse, 1 is not null, 0 is null.
-		 * col_num comes from the table definition and may point
-		 * past the row's null mask; treat such columns as null. */
-		fields[i].is_null = (byte_num < bitmask_sz &&
-			(nullmask[byte_num] & (1 << bit_num))) ? 0 : 1;
+		/* col_num comes from the table definition and may point
+		 * past the nullmask this row actually carries (which is
+		 * sized by row_cols, e.g. a column added after this row
+		 * was written, or a corrupt definition); reading it
+		 * would read past the row, and past the page buffer
+		 * for a row at the end of a page. Such a column is
+		 * absent from the row, so treat it as NULL. */
+		if (col->col_num < 0 || byte_num >= bitmask_sz) {
+			fields[i].start = 0;
+			fields[i].value = NULL;
+			fields[i].siz = 0;
+			fields[i].is_null = 1;
+			continue;
+		}
+		/* logic on nulls is reverse, 1 is not null, 0 is null */
+		fields[i].is_null = nullmask[byte_num] & (1 << bit_num) ? 0 : 1;
 
 		if ((fields[i].is_fixed)
 		 && (fixed_cols_found < row_fixed_cols)) {
@@ -510,7 +527,7 @@ mdb_pg_get_freespace(MdbHandle *mdb)
 
 	rows = mdb_get_int16(mdb->pg_buf, row_count_offset);
 	free_start = row_count_offset + 2 + (rows * 2);
-	free_end = mdb_get_int16(mdb->pg_buf, row_count_offset + (rows * 2));
+	free_end = mdb_get_int16(mdb->pg_buf, row_count_offset + (rows * 2)) & OFFSET_MASK;
 	mdb_debug(MDB_DEBUG_WRITE,"free space left on page = %d", free_end - free_start);
 	return (free_end - free_start);
 }
@@ -580,6 +597,7 @@ mdb_update_index(MdbTableDef *table, MdbIndex *idx, unsigned int num_fields, Mdb
 	MdbIndexChain *chain;
 	MdbField idx_fields[10];
 
+	memset(idx_fields, 0, sizeof(idx_fields));
 	for (i = 0; i < idx->num_keys; i++) {
 		for (j = 0; j < num_fields; j++) {
 			// key_col_num is 1 based, can't remember why though
@@ -644,6 +662,8 @@ mdb_insert_row(MdbTableDef *table, int num_fields, MdbField *fields)
 	}
 
 	rownum = mdb_add_row_to_pg(table, row_buffer, new_row_size);
+	if (!rownum)
+		return 0;
 
 	if (mdb_get_option(MDB_DEBUG_WRITE)) {
 		mdb_buffer_dump(mdb->pg_buf, 0, 40);
@@ -697,12 +717,16 @@ mdb_add_row_to_pg(MdbTableDef *table, unsigned char *row_buffer, int new_row_siz
 		num_rows = mdb_get_int16(mdb->pg_buf, fmt->row_count_offset);
 		pos = fmt->pg_size;
 
-		/* copy existing rows */
+		/* copy existing rows, keeping their deleted/lookup flags */
 		for (i=0;i<num_rows;i++) {
-			mdb_find_row(mdb, i, &row_start, &row_size);
+			if (mdb_find_row(mdb, i, &row_start, &row_size)) {
+				fprintf(stderr, "mdb_add_row_to_pg: invalid row %d on page\n", i);
+				g_free(new_pg);
+				return 0;
+			}
 			pos -= row_size;
-			memcpy((char*)new_pg + pos, mdb->pg_buf + row_start, row_size);
-			mdb_put_int16(new_pg, (fmt->row_count_offset + 2) + (i*2), pos);
+			memcpy((char*)new_pg + pos, mdb->pg_buf + (row_start & OFFSET_MASK), row_size);
+			mdb_put_int16(new_pg, (fmt->row_count_offset + 2) + (i*2), pos | (row_start & ~OFFSET_MASK));
 		}
 	}
 
@@ -841,10 +865,14 @@ int i, pos;
 
 	/* rows before */
 	for (i=0;i<row;i++) {
-		mdb_find_row(mdb, i, &row_start, &row_size);
+		if (mdb_find_row(mdb, i, &row_start, &row_size)) {
+			fprintf(stderr, "mdb_replace_row: invalid row %d on page\n", i);
+			g_free(new_pg);
+			return 1;
+		}
 		pos -= row_size;
-		memcpy((char*)new_pg + pos, mdb->pg_buf + row_start, row_size);
-		mdb_put_int16(new_pg, rco + 2 + i*2, pos);
+		memcpy((char*)new_pg + pos, mdb->pg_buf + (row_start & OFFSET_MASK), row_size);
+		mdb_put_int16(new_pg, rco + 2 + i*2, pos | (row_start & ~OFFSET_MASK));
 	}
 	
 	/* our row */
@@ -854,10 +882,14 @@ int i, pos;
 	
 	/* rows after */
 	for (i=row+1;i<num_rows;i++) {
-		mdb_find_row(mdb, i, &row_start, &row_size);
+		if (mdb_find_row(mdb, i, &row_start, &row_size)) {
+			fprintf(stderr, "mdb_replace_row: invalid row %d on page\n", i);
+			g_free(new_pg);
+			return 1;
+		}
 		pos -= row_size;
-		memcpy((char*)new_pg + pos, mdb->pg_buf + row_start, row_size);
-		mdb_put_int16(new_pg, rco + 2 + i*2, pos);
+		memcpy((char*)new_pg + pos, mdb->pg_buf + (row_start & OFFSET_MASK), row_size);
+		mdb_put_int16(new_pg, rco + 2 + i*2, pos | (row_start & ~OFFSET_MASK));
 	}
 
 	/* almost done, copy page over current */
@@ -910,12 +942,25 @@ mdb_copy_index_pg(MdbTableDef *table, MdbIndex *idx, MdbIndexPage *ipg)
 		fprintf(stderr,"variable length key columns not yet supported, aborting\n");
 		return 0;
 	}
+	/* the key, both from the page and from the new row, is copied into
+	 * key_hash with the column size from the table definition */
+	if (col->col_size < 1 || col->col_size > (int)sizeof(key_hash) ||
+			!idx_fields[0].value || idx_fields[0].siz < col->col_size) {
+		fprintf(stderr,"invalid index key size %d, aborting\n", col->col_size);
+		g_free(new_pg);
+		return 0;
+	}
 
 	while (mdb_index_find_next_on_page(mdb, ipg)) {
 
 		/* check for compressed indexes.  */
 		if (ipg->len < col->col_size + 1) {
 			fprintf(stderr,"compressed indexes not yet supported, aborting\n");
+			return 0;
+		}
+		if (ipg->offset + ipg->len > mdb->fmt->pg_size) {
+			fprintf(stderr,"index entry extends past the end of the page, aborting\n");
+			g_free(new_pg);
 			return 0;
 		}
 
@@ -943,6 +988,14 @@ mdb_copy_index_pg(MdbTableDef *table, MdbIndex *idx, MdbIndexPage *ipg)
 
 	if (!row) {
 		fprintf(stderr,"missing indexes not yet supported, aborting\n");
+		return 0;
+	}
+	/* the new entry is a flag byte, the key and the 4 byte page/row
+	 * written at offset + 5 */
+	if (ipg->offset + 1 + col->col_size > mdb->fmt->pg_size ||
+			ipg->offset + 9 > mdb->fmt->pg_size) {
+		fprintf(stderr,"no room for the new entry on the index page, aborting\n");
+		g_free(new_pg);
 		return 0;
 	}
 	//mdb_put_int16(new_pg, mdb->fmt->row_count_offset, row);
