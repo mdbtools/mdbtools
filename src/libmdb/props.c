@@ -136,8 +136,9 @@ mdb_read_props(MdbHandle *mdb, GPtrArray *names, gchar *kkd, int len)
 		dsize = mdb_get_int16(kkd, pos + 6);
 		if (dsize < 0 || pos + 8 + dsize > len)
 			break;
-		/* each record is an 8 byte header followed by the value */
-		if (record_len < 8 || record_len > (guint32)(len - pos))
+		/* each record is an 8 byte header followed by the value,
+		 * which must be contained in the record */
+		if (record_len < 8 + dsize || record_len > (guint32)(len - pos))
 			break;
 		value = g_strdup_printf("%.*s", dsize, &kkd[pos+8]);
 		name = g_ptr_array_index(names,elem);
@@ -153,7 +154,7 @@ mdb_read_props(MdbHandle *mdb, GPtrArray *names, gchar *kkd, int len)
 		}
 		if (dtype == MDB_BOOL) {
 			g_hash_table_insert(props->hash, g_strdup(name),
-				g_strdup(kkd[pos + 8] ? "yes" : "no"));
+				g_strdup(dsize > 0 && kkd[pos + 8] ? "yes" : "no"));
 		} else if (dtype == MDB_BINARY || dtype == MDB_OLE) {
 			g_hash_table_insert(props->hash, g_strdup(name),
 				g_strdup_printf("(binary data of length %d)", dsize));
