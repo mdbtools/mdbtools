@@ -417,7 +417,10 @@ guint32 pgnum;
 		idx = g_ptr_array_index (table->indices, i);
 		mdb_index_dump(table, idx);
 	}
-	if (table->usage_map) {
+	/* The first 5 bytes of the usage map are the map type and the
+	 * base page number; a shorter map (corrupt database) has no
+	 * page list to print. mdb_map_find_next() guards the same way. */
+	if (table->usage_map && table->map_sz >= 5) {
 		printf("pages reserved by this object\n");
 		printf("usage map pg %" G_GUINT32_FORMAT "\n",
 			table->map_base_pg);
