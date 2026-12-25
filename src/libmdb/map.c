@@ -132,7 +132,10 @@ mdb_map_find_next_freepage(MdbTableDef *table, int row_size)
 		}
 		cur_pg = pgnum;
 
-		mdb_read_pg(mdb, pgnum);
+		if (!mdb_read_pg(mdb, pgnum)) {
+			fprintf(stderr, "Error: mdb_map_find_next_freepage couldn't read page %d.\n", pgnum);
+			return -1;
+		}
 		free_space = mdb_pg_get_freespace(mdb);
 		
 	} while (free_space < row_size);
