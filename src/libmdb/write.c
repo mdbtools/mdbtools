@@ -508,7 +508,17 @@ mdb_pg_get_freespace(MdbHandle *mdb)
 
 	rows = mdb_get_int16(mdb->pg_buf, row_count_offset);
 	free_start = row_count_offset + 2 + (rows * 2);
+	/* the row count comes from the file; a corrupt one would put the row
+	 * offset table past the end of the page buffer */
+	if (free_start > mdb->fmt->pg_size) {
+		fprintf(stderr, "warning: invalid row count %d on page\n", rows);
+		return 0;
+	}
 	free_end = mdb_get_int16(mdb->pg_buf, row_count_offset + (rows * 2)) & OFFSET_MASK;
+	/* callers compare against and add to unsigned sizes, so never report
+	 * a negative amount of space */
+	if (free_end < free_start)
+		free_end = free_start;
 	mdb_debug(MDB_DEBUG_WRITE,"free space left on page = %d", free_end - free_start);
 	return (free_end - free_start);
 }

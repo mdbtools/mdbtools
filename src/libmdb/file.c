@@ -358,7 +358,9 @@ ssize_t mdb_read_pg(MdbHandle *mdb, unsigned long pg)
 
 	len = _mdb_read_pg(mdb, mdb->pg_buf, pg);
 	//fprintf(stderr, "read page %ld type %02x\n", pg, mdb->pg_buf[0]);
-	mdb->cur_pg = pg;
+	/* don't treat a page that couldn't be read as the current page, or the
+	 * next read of it would succeed with stale buffer contents */
+	mdb->cur_pg = len ? pg : 0;
 	/* kan - reset the cur_pos on a new page read */
 	mdb->cur_pos = 0; /* kan */
 	return len;
