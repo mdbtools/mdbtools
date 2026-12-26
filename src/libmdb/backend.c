@@ -212,10 +212,32 @@ quote_generic(const gchar *value, gchar quote_char, gchar escape_char) {
 }
 static gchar*
 quote_schema_name_bracket_merge(const gchar* schema, const gchar *name) {
-	if (schema)
-		return g_strconcat("[", schema, "_", name, "]", NULL);
-	else
-		return g_strconcat("[", name, "]", NULL);
+	/* Bracket-quoted identifiers escape a closing bracket by doubling
+	 * it. Without this, a table or column name containing ']' breaks
+	 * out of the identifier and injects arbitrary SQL into the
+	 * generated DDL/INSERT statements. Control characters are
+	 * octal-escaped like quote_generic() does for other backends. */
+	gchar *combined = schema ? g_strconcat(schema, "_", name, NULL)
+	                         : g_strdup(name);
+	gchar *result = g_malloc(1 + 4 * strlen(combined) + 2);
+	gchar *pr = result;
+	unsigned char c;
+	const gchar *p = combined;
+	*pr++ = '[';
+	while ((c = *(unsigned char*)p++)) {
+		if (c < 32) {
+			sprintf(pr, "\\%03o", c);
+			pr += 4;
+			continue;
+		}
+		if (c == ']')
+			*pr++ = ']';
+		*pr++ = c;
+	}
+	*pr++ = ']';
+	*pr++ = '\0';
+	g_free(combined);
+	return result;
 }
 
 /*
