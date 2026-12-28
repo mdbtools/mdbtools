@@ -53,7 +53,8 @@ int len;
 	if (table) {
 		if (!mdb_read_columns(table))
 			exit(1);
-		mdb_read_indices(table);
+		if (!mdb_read_indices(table))
+			exit(1);
 		printf("updstr %s\n",updstr);
 		colname = strtok(updstr,"=");
 		colval = strtok(NULL,"=");

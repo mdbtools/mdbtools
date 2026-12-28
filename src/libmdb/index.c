@@ -203,6 +203,27 @@ static void hexdump(unsigned char *tmpbuf, int size) {
 }
 */
 
+/*
+ * Number of bytes in the pages of the table definition that starts at pg, to
+ * check the counts in its header against. Stops if the pages form a loop.
+ */
+static size_t
+mdb_tdef_size(MdbHandle *mdb, guint32 pg)
+{
+	size_t size = 8; /* page header, counted once */
+	guint32 mark = 0, num_pgs = 0;
+
+	while (pg && pg != mark && mdb_read_alt_pg(mdb, pg) &&
+			mdb->alt_pg_buf[0] == MDB_PAGE_TABLE) {
+		/* remember the 1st, 2nd, 4th, 8th... page; a loop gets back to one */
+		num_pgs++;
+		if ((num_pgs & (num_pgs - 1)) == 0)
+			mark = pg;
+		size += mdb->fmt->pg_size - 8;
+		pg = mdb_get_int32(mdb->alt_pg_buf, 4);
+	}
+	return size;
+}
 
 GPtrArray *
 mdb_read_indices(MdbTableDef *table)
@@ -221,14 +242,24 @@ mdb_read_indices(MdbTableDef *table)
 	if (table->indices)
 		return table->indices;
 	/* The index definitions follow the column definitions */
-	if (!table->columns && !mdb_read_columns(table))
+	if ((!table->columns && !mdb_read_columns(table)) || table->index_start < 0) {
+		/* callers loop over num_idxs entries of table->indices */
+		table->num_idxs = 0;
 		return NULL;
+	}
+
+	table->indices = g_ptr_array_new();
+
+	/* num_idxs comes from the file. Each index has a definition and a name
+	 * with a length in front. */
+	if (table->num_idxs > mdb_tdef_size(mdb, entry->table_pg) /
+			(IS_JET3(mdb) ? 20 + 1 : 28 + 2))
+		goto fail;
+
 	/* The page buffer may have changed since mdb_read_columns */
 	index_start_pg = table->index_start_pg;
 	if (!mdb_read_pg(mdb, index_start_pg))
-		return NULL;
-
-	table->indices = g_ptr_array_new();
+		goto fail;
 
 	if (IS_JET3(mdb)) {
 		cur_pos = table->index_start + 39 * table->num_real_idxs;
@@ -252,8 +283,7 @@ mdb_read_indices(MdbTableDef *table)
 	for (i=0;i<table->num_idxs;i++) {
 		if (!read_pg_if_n(mdb, tmpbuf, &cur_pos, idx2_sz)) {
 			g_free(tmpbuf);
-			mdb_free_indices(table->indices);
-			return table->indices = NULL;
+			goto fail;
 		}
                 //fprintf(stderr, "Index defn: ");
                 //hexdump((unsigned char *)tmpbuf, idx2_sz);
@@ -295,6 +325,8 @@ mdb_read_indices(MdbTableDef *table)
 		if (read_pg_if_n(mdb, tmpbuf, &cur_pos, name_sz))
 			mdb_unicode2ascii(mdb, tmpbuf, name_sz, pidx->name, sizeof(pidx->name));
 		g_free(tmpbuf);
+		if (cur_pos < 0)
+			goto fail;
 		//fprintf(stderr, "index %d type %d name %s\n", pidx->index_num, pidx->index_type, pidx->name);
 	}
 
@@ -303,10 +335,11 @@ mdb_read_indices(MdbTableDef *table)
          * than index_num; but in files encountered both seem to be the
          * same (so left with index_num until a counter example is found).
          */
-	mdb_read_alt_pg(mdb, entry->table_pg);
-	mdb_read_pg(mdb, index_start_pg);
+	if (!mdb_read_alt_pg(mdb, entry->table_pg) || !mdb_read_pg(mdb, index_start_pg))
+		goto fail;
+	/* skip with read_pg_if_n(), so that a failed read is noticed */
 	cur_pos = table->index_start;
-	for (i=0;i<table->num_real_idxs;i++) {
+	for (i=0; i<table->num_real_idxs && cur_pos>=0; i++) {
 		/*	Debugging print out, commented out
 		{
 			gchar *tmpbuf = (gchar *) g_malloc(0x34);
@@ -317,7 +350,7 @@ mdb_read_indices(MdbTableDef *table)
 			g_free(tmpbuf);
 		}*/
 
-		if (!IS_JET3(mdb)) cur_pos += 4;
+		if (!IS_JET3(mdb)) read_pg_if_n(mdb, NULL, &cur_pos, 4);
 		/* look for index number i */
 		for (j=0; j<table->num_idxs; ++j) {
 			pidx = g_ptr_array_index (table->indices, j);
@@ -347,7 +380,7 @@ mdb_read_indices(MdbTableDef *table)
 		for (j=0;j<MDB_MAX_IDX_COLS;j++) {
 			col_num=read_pg_if_16(mdb,&cur_pos);
 			if (col_num == 0xFFFF) {
-				cur_pos++;
+				read_pg_if_n(mdb, NULL, &cur_pos, 1);
 				continue;
 			}
 			/* here we have the internal column number that does not
@@ -363,7 +396,7 @@ mdb_read_indices(MdbTableDef *table)
 			if (cleaned_col_num==-1) {
 				fprintf(stderr, "CRITICAL: can't find column with internal id %d in index %s\n",
 					col_num, pidx->name);
-				cur_pos++;
+				read_pg_if_n(mdb, NULL, &cur_pos, 1);
 				continue;
 			}
 			/* set column number to a 1 based column number and store */
@@ -380,17 +413,28 @@ mdb_read_indices(MdbTableDef *table)
 			gint32 usage_map = read_pg_if_32(mdb, &cur_pos);
 			fprintf(stderr, "pidx->unknown_pre_first_pg:0x%08x\n", usage_map);
 		} else {
-			cur_pos += 4;    // Skip Usage map information
+			read_pg_if_n(mdb, NULL, &cur_pos, 4);    // Skip Usage map information
 		}
 		pidx->first_pg = read_pg_if_32(mdb, &cur_pos);
 
-		if (!IS_JET3(mdb)) cur_pos += 4;
+		if (!IS_JET3(mdb)) read_pg_if_n(mdb, NULL, &cur_pos, 4);
 
 		pidx->flags = read_pg_if_8(mdb, &cur_pos);
 		//fprintf(stderr, "pidx->first_pg:%d pidx->flags:0x%02x\n",	pidx->first_pg, pidx->flags);
-		if (!IS_JET3(mdb)) cur_pos += 5;
+		if (!IS_JET3(mdb)) read_pg_if_n(mdb, NULL, &cur_pos, 5);
 	}
+	if (cur_pos < 0)
+		goto fail;
 	return table->indices;
+
+fail:
+	fprintf(stderr, "mdb_read_indices: unable to read the indexes of table %s; "
+			"the table definition may be corrupt\n", table->name);
+	mdb_free_indices(table->indices);
+	table->indices = NULL;
+	table->num_idxs = 0;
+	table->index_start = -1; /* another call fails again */
+	return NULL;
 }
 void
 mdb_index_hash_text(MdbHandle *mdb, char *text, char *hash)

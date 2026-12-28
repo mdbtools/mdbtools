@@ -184,7 +184,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             mdb_free_tabledef(table);
             continue;
         }
-        mdb_read_indices(table);
+        if (!mdb_read_indices(table)) {
+            mdb_free_tabledef(table);
+            continue;
+        }
         row_write_battery(table);
         mdb_free_tabledef(table);
     }

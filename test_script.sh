@@ -123,6 +123,28 @@ if ! testCommand mdb-queries test/data/ASampleDatabase.accdb qryCostsSummedByOwn
 	rc=1
 fi
 
+# Copies of the test databases with a few bytes of one table definition changed:
+# patchCopy <copy> <original> <offset> <bytes> [<offset> <bytes>]...
+# The .cmd files below use them as "$patched/<copy>".
+patched="$(mktemp -d)"
+trap 'rm -rf "$patched"' EXIT
+patchCopy() {
+	patchCopy_file="$patched/$1"
+	cat "test/data/$2" >"$patchCopy_file"
+	shift 2
+	while test $# -gt 1; do
+		printf "$2" | dd of="$patchCopy_file" bs=1 seek="$1" conv=notrunc 2>/dev/null
+		shift 2
+	done
+}
+# Shippers (page 581): 4294967295 indexes; 200000 indexes on a page that is
+# followed by itself; 65535 index entries
+patchCopy index-count.mdb nwind.mdb $((581*2048+27)) '\377\377\377\377'
+patchCopy loop.mdb nwind.mdb $((581*2048+27)) '\100\015\003\000' $((581*2048+4)) '\105\002\000\000'
+patchCopy index-entries.mdb nwind.mdb $((581*2048+31)) '\377\377\000\000'
+# Asset Items (page 42): the name of the first column has 65535 bytes
+patchCopy column-name.accdb ASampleDatabase.accdb $((42*4096+400)) '\377\377'
+
 # Output regression tests: each tests/cli/*.cmd holds one command line
 # (relative to src/util) whose output must match the matching .expected file.
 for cmd in tests/cli/*.cmd; do
