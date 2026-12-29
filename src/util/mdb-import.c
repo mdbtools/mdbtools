@@ -226,7 +226,9 @@ main(int argc, char **argv)
 	}
 	if (!mdb_read_columns(table))
 		exit(1);
-	mdb_read_indices(table);
+	/* rows can't be added without updating the indexes */
+	if (!mdb_read_indices(table))
+		exit(1);
 	mdb_rewind_table(table);
 
 	/*

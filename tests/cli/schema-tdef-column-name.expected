@@ -1,0 +1,2 @@
+mdb_read_columns: the definition of table Asset Items ends in the column names; it may be corrupt
+CREATE TABLE IF NOT EXISTS "asset items"

@@ -1,0 +1,7 @@
+mdb_read_indices: unable to read the indexes of table Shippers; the table definition may be corrupt
+CREATE TABLE IF NOT EXISTS "shippers"
+ (
+	"shipperid"			SERIAL, 
+	"companyname"			VARCHAR (40) NOT NULL, 
+	"phone"			VARCHAR (24)
+);

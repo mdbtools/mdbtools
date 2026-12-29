@@ -144,10 +144,23 @@ MdbTableDef *mdb_read_table_by_name(MdbHandle *mdb, gchar *table_name, int obj_t
 }
 
 
+/*
+ * Load the page that follows the current one in a table definition. next_pg
+ * is 0 on the last page; page 0 is the database header.
+ */
+static int
+mdb_read_next_tdef_pg(MdbHandle *mdb)
+{
+	guint32 next_pg = mdb_get_int32(mdb->pg_buf, 4);
+
+	return next_pg && mdb_read_pg(mdb, next_pg) &&
+		mdb->pg_buf[0] == MDB_PAGE_TABLE;
+}
+/* These return 0 and set *cur_pos to -1 if the read fails, see read_pg_if_n() */
 guint32 
 read_pg_if_32(MdbHandle *mdb, int *cur_pos)
 {
-	char c[4];
+	char c[4] = { 0 };
 
 	read_pg_if_n(mdb, c, cur_pos, 4);
 	return mdb_get_int32(c, 0);
@@ -155,7 +168,7 @@ read_pg_if_32(MdbHandle *mdb, int *cur_pos)
 guint16 
 read_pg_if_16(MdbHandle *mdb, int *cur_pos)
 {
-	char c[2];
+	char c[2] = { 0 };
 
 	read_pg_if_n(mdb, c, cur_pos, 2);
 	return mdb_get_int16(c, 0);
@@ -163,7 +176,7 @@ read_pg_if_16(MdbHandle *mdb, int *cur_pos)
 guint8
 read_pg_if_8(MdbHandle *mdb, int *cur_pos)
 {
-	guint8 c;
+	guint8 c = 0;
 
 	read_pg_if_n(mdb, &c, cur_pos, 1);
 	return c;
@@ -172,6 +185,10 @@ read_pg_if_8(MdbHandle *mdb, int *cur_pos)
  * Read data into a buffer, advancing pages and setting the
  * page cursor as needed.  In the case that buf in NULL, pages
  * are still advanced and the page cursor is still updated.
+ *
+ * If the definition ends first, NULL is returned and *cur_pos is set to -1,
+ * which makes all further reads fail: a caller can do several reads and check
+ * *cur_pos once.
  */
 void * 
 read_pg_if_n(MdbHandle *mdb, void *buf, int *cur_pos, size_t len)
@@ -181,35 +198,41 @@ read_pg_if_n(MdbHandle *mdb, void *buf, int *cur_pos, size_t len)
 
 	if (*cur_pos < 0)
 		return NULL;
+	if (!len)
+		return _buf;
 
 	/* Advance to page which contains the first byte */
 	while (*cur_pos >= mdb->fmt->pg_size) {
-		if (!mdb_read_pg(mdb, mdb_get_int32(mdb->pg_buf,4)))
-			return NULL;
+		if (!mdb_read_next_tdef_pg(mdb))
+			goto fail;
 		*cur_pos -= (mdb->fmt->pg_size - 8);
 	}
-	/* Copy pages into buffer */
-	while (*cur_pos + len >= (size_t)mdb->fmt->pg_size) {
+	/* Copy pages into buffer; there may be no page after the last byte */
+	while (*cur_pos + len > (size_t)mdb->fmt->pg_size) {
 		size_t piece_len = mdb->fmt->pg_size - *cur_pos;
 		if (_buf) {
 			if (_buf + piece_len > _end)
-				return NULL;
+				goto fail;
 			memcpy(_buf, mdb->pg_buf + *cur_pos, piece_len);
 			_buf += piece_len;
 		}
 		len -= piece_len;
-		if (!mdb_read_pg(mdb, mdb_get_int32(mdb->pg_buf,4)))
-			return NULL;
+		if (!mdb_read_next_tdef_pg(mdb))
+			goto fail;
 		*cur_pos = 8;
 	}
 	/* Copy into buffer from final page */
 	if (len && _buf) {
 		if (_buf + len > _end)
-			return NULL;
+			goto fail;
 		memcpy(_buf, mdb->pg_buf + *cur_pos, len);
 	}
 	*cur_pos += len;
 	return _buf;
+
+fail:
+	*cur_pos = -1;
+	return NULL;
 }
 
 
@@ -257,6 +280,15 @@ GPtrArray *mdb_read_columns(MdbTableDef *table)
 	 * since mdb_read_table, so re-read the table definition page. */
 	if (!mdb_read_pg(mdb, table->entry->table_pg)) {
 		fprintf(stderr, "mdb_read_columns: Unable to read page %lu\n", table->entry->table_pg);
+		return NULL;
+	}
+
+	/* The index entries are on the first page, mdb_read_indices() looks them up
+	 * by offset. The count comes from the file. */
+	if (table->num_real_idxs > (guint32)(fmt->pg_size -
+			fmt->tab_cols_start_offset) / fmt->tab_ridx_entry_size) {
+		fprintf(stderr, "mdb_read_columns: the definition of table %s can't hold %u indexes; "
+				"it may be corrupt\n", table->name, table->num_real_idxs);
 		return NULL;
 	}
 
@@ -354,6 +386,9 @@ GPtrArray *mdb_read_columns(MdbTableDef *table)
 			mdb_unicode2ascii(mdb, tmp_buf, name_sz, pcol->name, sizeof(pcol->name));
 		g_free(tmp_buf);
 	}
+	if (cur_pos < 0)
+		fprintf(stderr, "mdb_read_columns: the definition of table %s ends in the "
+				"column names; it may be corrupt\n", table->name);
 
 	/* Sort the columns by col_num */
 	g_ptr_array_sort(table->columns, (GCompareFunc)mdb_col_comparer);
