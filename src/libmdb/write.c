@@ -738,6 +738,15 @@ mdb_add_row_to_pg(MdbTableDef *table, unsigned char *row_buffer, int new_row_siz
 				g_free(new_pg);
 				return 0;
 			}
+			/* Row sizes telescope only while offsets descend; a
+			 * corrupt offset table can make the rebuilt page
+			 * overflow its header, so bound pos before copying. */
+			if (pos < fmt->row_count_offset + 2 + (num_rows + 1) * 2 ||
+			    row_size > (size_t)(pos - (fmt->row_count_offset + 2 + (num_rows + 1) * 2))) {
+				fprintf(stderr, "mdb_add_row_to_pg: rows do not fit on page\n");
+				g_free(new_pg);
+				return 0;
+			}
 			pos -= row_size;
 			memcpy((char*)new_pg + pos, mdb->pg_buf + (row_start & OFFSET_MASK), row_size);
 			mdb_put_int16(new_pg, (fmt->row_count_offset + 2) + (i*2), pos | (row_start & ~OFFSET_MASK));
@@ -745,6 +754,12 @@ mdb_add_row_to_pg(MdbTableDef *table, unsigned char *row_buffer, int new_row_siz
 	}
 
 	/* add our new row */
+	if (pos < fmt->row_count_offset + 2 + (num_rows + 1) * 2 ||
+	    new_row_size > pos - (fmt->row_count_offset + 2 + (num_rows + 1) * 2)) {
+		if (!table->is_temp_table)
+			g_free(new_pg);
+		return 0;
+	}
 	pos -= new_row_size;
 	memcpy((char*)new_pg + pos, row_buffer, new_row_size);
 	/* add row to the row offset table */
@@ -877,6 +892,10 @@ int i, pos;
 	mdb_debug(MDB_DEBUG_WRITE,"updating row %d on page %lu", row, (unsigned long) table->cur_phys_pg);
 	new_pg = mdb_new_data_pg(entry);
 
+	if (new_row_size < 0 || new_row_size > pg_size) {
+		g_free(new_pg);
+		return 1;
+	}
 	num_rows = mdb_get_int16(mdb->pg_buf, rco);
 	mdb_put_int16(new_pg, rco, num_rows);
 
@@ -889,12 +908,26 @@ int i, pos;
 			g_free(new_pg);
 			return 1;
 		}
+		if (pos < rco + 2 + num_rows * 2 ||
+		    row_size > (size_t)(pos - (rco + 2 + num_rows * 2))) {
+			fprintf(stderr, "mdb_replace_row: rows do not fit on page\n");
+			g_free(new_pg);
+			return 1;
+		}
 		pos -= row_size;
 		memcpy((char*)new_pg + pos, mdb->pg_buf + (row_start & OFFSET_MASK), row_size);
 		mdb_put_int16(new_pg, rco + 2 + i*2, pos | (row_start & ~OFFSET_MASK));
 	}
-	
-	/* our row */
+
+	/* our row: rows after this one are not validated yet, and the
+	 * free-space check in mdb_update_row trusts the last row offset,
+	 * so a non-descending offset table can claim space that the rows
+	 * before this one have already used. Bound pos here. */
+	if (new_row_size > pos - (rco + 2 + num_rows * 2)) {
+		fprintf(stderr, "mdb_replace_row: rows do not fit on page\n");
+		g_free(new_pg);
+		return 1;
+	}
 	pos -= new_row_size;
 	memcpy((char*)new_pg + pos, new_row, new_row_size);
 	mdb_put_int16(new_pg, rco + 2 + row*2, pos);
@@ -903,6 +936,12 @@ int i, pos;
 	for (i=row+1;i<num_rows;i++) {
 		if (mdb_find_row(mdb, i, &row_start, &row_size)) {
 			fprintf(stderr, "mdb_replace_row: invalid row %d on page\n", i);
+			g_free(new_pg);
+			return 1;
+		}
+		if (pos < rco + 2 + num_rows * 2 ||
+		    row_size > (size_t)(pos - (rco + 2 + num_rows * 2))) {
+			fprintf(stderr, "mdb_replace_row: rows do not fit on page\n");
 			g_free(new_pg);
 			return 1;
 		}
