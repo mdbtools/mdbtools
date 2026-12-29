@@ -22,3 +22,7 @@ select count(*) from Shippers where 'a' LIKE '__';
 select count(*) from Shippers where 'a' LIKE '_';
 select count(*) from Orders where OrderDate > strptime('1996-05-01', '%Y-%m-%d') AND Freight > strptime('1996-05-01', '%Y-%m-%d');
 select count(*) from Orders where OrderDate > 1;
+select count(*) from Shippers where 'aaab' LIKE '%a%a%b';
+select count(*) from Shippers where 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' LIKE '%a%a%a%a%a%a%b';
+select count(*) from Shippers where 'abc' LIKE 'a_c';
+select count(*) from Shippers where 'abc' LIKE 'a__c';

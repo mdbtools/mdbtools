@@ -33,39 +33,41 @@
  */
 int mdb_like_cmp(char *s, char *r)
 {
-	unsigned int i;
-	int ret;
+	char *star_r = NULL;	/* pattern just after the last '%' */
+	char *star_s = NULL;	/* string position that '%' has consumed up to */
 
 	mdb_debug(MDB_DEBUG_LIKE, "comparing %s and %s", s, r);
-	switch (r[0]) {
-		case '\0':
-			return (s[0]=='\0');
-		case '_':
-			/* skip one character, if there is one */
-			return s[0] != '\0' && mdb_like_cmp(&s[1],&r[1]);
-		case '%':
-			/* skip any number of characters */
-			/* the strlen(s)+1 is important so the next call can */
-			/* if there are trailing characters */
-			for(i=0;i<strlen(s)+1;i++) {
-				if (mdb_like_cmp(&s[i],&r[1])) {
-					return 1;
-				}
-			}
+
+	/* Iterative wildcard match.  The previous implementation recursed
+	 * once for every position a '%' could consume, so a pattern with
+	 * several '%' wildcards against a long non-matching string took
+	 * exponential time (and recomputed strlen() at every step).
+	 * Remembering only the most recent '%' and letting it consume one
+	 * more character on each mismatch is sufficient: any match can be
+	 * rewritten so that earlier '%' wildcards consume as little as
+	 * possible, which the greedy scan already achieves.  This bounds
+	 * the work by O(strlen(s) * strlen(r)) with no recursion. */
+	while (*s) {
+		if (*r == '_') {
+			s++;
+			r++;
+		} else if (*r == '%') {
+			star_r = ++r;
+			star_s = s;
+		} else if (*r == *s) {
+			s++;
+			r++;
+		} else if (star_r) {
+			/* Let the last '%' consume one more character. */
+			r = star_r;
+			s = ++star_s;
+		} else {
 			return 0;
-		default:
-			for(i=0;i<strlen(r);i++) {
-				if (r[i]=='_' || r[i]=='%') break;
-			}
-			if (strncmp(s,r,i)) {
-				return 0;
-			} else {
-				mdb_debug(MDB_DEBUG_LIKE, "at pos %d comparing %s and %s", i, &s[i], &r[i]);
-				ret = mdb_like_cmp(&s[i],&r[i]);
-				mdb_debug(MDB_DEBUG_LIKE, "returning %d (%s and %s)", ret, &s[i], &r[i]);
-				return ret;
-			}
+		}
 	}
+	while (*r == '%')
+		r++;
+	return (*r == '\0');
 }
 
 /**
