@@ -794,11 +794,11 @@ mdb_chain_add_page(MdbHandle *mdb, MdbIndexChain *chain, guint32 pg)
 {
 	MdbIndexPage *ipg;
 
-	chain->cur_depth++;
-	if (chain->cur_depth > MDB_MAX_INDEX_DEPTH) {
+	if (chain->cur_depth >= MDB_MAX_INDEX_DEPTH) {
 		fprintf(stderr,"Error! maximum index depth of %d exceeded.  This is probably due to a programming bug, If you are confident that your indexes really are this deep, adjust MDB_MAX_INDEX_DEPTH in mdbtools.h and recompile.\n", MDB_MAX_INDEX_DEPTH);
 		return NULL;
 	}
+	chain->cur_depth++;
 	ipg = &(chain->pages[chain->cur_depth - 1]);
 	mdb_index_page_init(mdb, ipg);
 	ipg->pg = pg;
@@ -817,6 +817,9 @@ mdb_index_read_bottom_pg(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain)
 	/*
 	 * if it's new use the root index page (idx->first_pg)
 	 */
+	if (chain->cur_depth < 0 || chain->cur_depth > MDB_MAX_INDEX_DEPTH) {
+		return NULL;
+	}
 	if (!chain->cur_depth) {
 		ipg = &(chain->pages[0]);
 		mdb_index_page_init(mdb, ipg);
@@ -981,7 +984,8 @@ mdb_index_find_row(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain, guint32 
 	guint32 datapg_row;
 
 	ipg = mdb_index_read_bottom_pg(mdb, idx, chain);
-
+	if (!ipg)
+		return 0;
 	do {
 		ipg->len = 0;
 		/*
