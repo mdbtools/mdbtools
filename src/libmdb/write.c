@@ -809,6 +809,11 @@ mdb_update_row(MdbTableDef *table)
 		g_free(fields);
         return 0;
     }
+	/* mdb_crack_row() returns the row's own column count, which can
+	 * exceed the table definition on a corrupt row header; fields
+	 * holds only table->num_cols entries */
+	if (num_fields > (int)table->num_cols)
+		num_fields = (int)table->num_cols;
 
 	if (mdb_get_option(MDB_DEBUG_WRITE)) {
         /*
