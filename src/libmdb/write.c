@@ -632,13 +632,17 @@ mdb_update_index(MdbTableDef *table, MdbIndex *idx, unsigned int num_fields, Mdb
 
 	chain = g_malloc0(sizeof(MdbIndexChain));
 
-	mdb_index_find_row(mdb, idx, chain, pgnum, rownum);
+	if (!mdb_index_find_row(mdb, idx, chain, pgnum, rownum) ||
+		chain->cur_depth < 1 || chain->cur_depth > MDB_MAX_INDEX_DEPTH) {
+		g_free(chain);
+		return 0;
+	}
 	//printf("chain depth = %d\n", chain->cur_depth);
 	//printf("pg = %" G_GUINT32_FORMAT "\n",
 		//chain->pages[chain->cur_depth-1].pg);
 	//mdb_copy_index_pg(table, idx, &chain->pages[chain->cur_depth-1]);
 	mdb_add_row_to_leaf_pg(table, idx, &chain->pages[chain->cur_depth-1], idx_fields, pgnum, rownum);
-	
+	g_free(chain);
 	return 1;
 }
 
