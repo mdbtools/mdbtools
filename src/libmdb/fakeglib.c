@@ -296,26 +296,35 @@ gchar *g_utf8_casefold(const gchar *str, gssize len) {
 }
 
 gchar *g_utf8_strdown(const gchar *str, gssize len) {
-    gssize i = 0;
+    gssize i = 0, j = 0;
     if (len == -1)
         len = strlen(str);
-    gchar *lower = malloc(len+1);
+    /* A 2-byte character can expand to 3 bytes when lowercased
+     * (e.g. U+023A -> U+2C65), so leave room for that. */
+    gchar *lower = malloc(len + len / 2 + 1);
     while (i<len) {
         wchar_t u = 0;
         uint8_t c = str[i];
-        if ((c & 0xF0) == 0xE0) {
+        gssize seq_len = 1;
+        if ((c & 0xF0) == 0xE0 && i + 2 < len
+                && (str[i+1] & 0xC0) == 0x80
+                && (str[i+2] & 0xC0) == 0x80) {
             u = (c & 0x0F) << 12;
             u += (str[i+1] & 0x3F) << 6;
             u += (str[i+2] & 0x3F);
-        } else if ((c & 0xE0) == 0xC0) {
+            seq_len = 3;
+        } else if ((c & 0xE0) == 0xC0 && i + 1 < len
+                && (str[i+1] & 0xC0) == 0x80) {
             u = (c & 0x1F) << 6;
             u += (str[i+1] & 0x3F);
+            seq_len = 2;
         } else {
             u = (c & 0x7F);
         }
-        i += g_unichar_to_utf8(towlower(u), &lower[i]);
+        i += seq_len;
+        j += g_unichar_to_utf8(towlower(u), &lower[j]);
     }
-    lower[len] = '\0';
+    lower[j] = '\0';
     return lower;
 }
 
