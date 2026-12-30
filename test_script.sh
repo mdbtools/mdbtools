@@ -144,6 +144,8 @@ patchCopy loop.mdb nwind.mdb $((581*2048+27)) '\100\015\003\000' $((581*2048+4))
 patchCopy index-entries.mdb nwind.mdb $((581*2048+31)) '\377\377\000\000'
 # Asset Items (page 42): the name of the first column has 65535 bytes
 patchCopy column-name.accdb ASampleDatabase.accdb $((42*4096+400)) '\377\377'
+# Asset Items: the only index has number 1, as after deleting number 0
+patchCopy index-num.accdb ASampleDatabase.accdb $((42*4096+690)) '\001'
 
 # Output regression tests: each tests/cli/*.cmd holds one command line
 # (relative to src/util) whose output must match the matching .expected file.

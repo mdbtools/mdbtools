@@ -237,6 +237,7 @@ mdb_read_indices(MdbTableDef *table)
 	int cur_pos, name_sz, idx2_sz, type_offset;
 	int index_start_pg;
 	gchar *tmpbuf;
+	guint32 *col_defs = NULL; /* number of each index's column definition */
 
 	/* Already read: re-reading would leak the existing array */
 	if (table->indices)
@@ -273,13 +274,10 @@ mdb_read_indices(MdbTableDef *table)
 
 	/* Read in the definitions of table indexes, into table->indices */
 
-	/* num_real_idxs should be the number of indexes other than type 2.
-	 * It's not always the case. Happens on Northwind Orders table.
-	 */
 	//fprintf(stderr, "num_idxs:%d num_real_idxs:%d\n", table->num_idxs, table->num_real_idxs);
 
-	unsigned int num_idxs_type_other_than_2 = 0;
 	tmpbuf = g_malloc(idx2_sz);
+	col_defs = g_malloc0(table->num_idxs * sizeof(guint32));
 	for (i=0;i<table->num_idxs;i++) {
 		if (!read_pg_if_n(mdb, tmpbuf, &cur_pos, idx2_sz)) {
 			g_free(tmpbuf);
@@ -290,6 +288,8 @@ mdb_read_indices(MdbTableDef *table)
 		pidx = g_malloc0(sizeof(MdbIndex));
 		pidx->table = table;
 		pidx->index_num = mdb_get_int16(tmpbuf, 4);
+		/* index_num2 in HACKING.md; index_num is read from there too in Jet 3 */
+		col_defs[i] = mdb_get_int32(tmpbuf, IS_JET3(mdb) ? 4 : 8);
 		pidx->index_type = tmpbuf[type_offset];
 		g_ptr_array_add(table->indices, pidx);
 		/*
@@ -304,13 +304,7 @@ mdb_read_indices(MdbTableDef *table)
 			fprintf(stderr, "idx #%d: num2:%d num3:%d type:%d\n", i, pidx->index_num, index_col_def_num, pidx->index_type);
 			fprintf(stderr, "idx #%d: %d %d %d %d %d/%d\n", i, idx_marker, rel_idx_type, rel_idx_number, rel_idx_page, update_action_flags, delete_action_flags);
 		}*/
-		if (pidx->index_type!=2)
-			num_idxs_type_other_than_2++;
 	}
-	if (num_idxs_type_other_than_2<table->num_real_idxs)
-		table->num_real_idxs=num_idxs_type_other_than_2;
-
-	//fprintf(stderr, "num_idxs:%d num_real_idxs:%d\n", table->num_idxs, table->num_real_idxs);
 	g_free(tmpbuf);
 
 	/* Pick up the names of each index */
@@ -331,41 +325,22 @@ mdb_read_indices(MdbTableDef *table)
 	}
 
 	/* Pick up the column definitions for normal/primary key indexes */
-	/* NOTE: Match should possibly be by index_col_def_num, rather
-         * than index_num; but in files encountered both seem to be the
-         * same (so left with index_num until a counter example is found).
-         */
-	if (!mdb_read_alt_pg(mdb, entry->table_pg) || !mdb_read_pg(mdb, index_start_pg))
+	if (!mdb_read_alt_pg(mdb, entry->table_pg))
 		goto fail;
-	/* skip with read_pg_if_n(), so that a failed read is noticed */
-	cur_pos = table->index_start;
-	for (i=0; i<table->num_real_idxs && cur_pos>=0; i++) {
-		/*	Debugging print out, commented out
-		{
-			gchar *tmpbuf = (gchar *) g_malloc(0x34);
-			int now_pos = cur_pos;
-			read_pg_if_n(mdb, tmpbuf, &now_pos, 0x34);
-			fprintf(stderr, "Index defn: ");
-			hexdump((unsigned char *)tmpbuf, 0x34);
-			g_free(tmpbuf);
-		}*/
-
-		if (!IS_JET3(mdb)) read_pg_if_n(mdb, NULL, &cur_pos, 4);
-		/* look for index number i */
-		for (j=0; j<table->num_idxs; ++j) {
-			pidx = g_ptr_array_index (table->indices, j);
-			if (pidx->index_type!=2 && (unsigned int)pidx->index_num==i)
-				break;
-		}
-		if (j==table->num_idxs) {
-			fprintf(stderr, "ERROR: can't find index #%d.\n", i);
+	for (i=0;i<table->num_idxs;i++) {
+		pidx = g_ptr_array_index (table->indices, i);
+		if (pidx->index_type==2)
 			continue;
-		}
+		if (col_defs[i] >= table->num_real_idxs || !mdb_read_pg(mdb, index_start_pg))
+			goto fail;
+		cur_pos = table->index_start + (IS_JET3(mdb) ? 39 : 52) * col_defs[i];
+		/* skip with read_pg_if_n(), so that a failed read is noticed */
+		if (!IS_JET3(mdb)) read_pg_if_n(mdb, NULL, &cur_pos, 4);
 		//fprintf(stderr, "index %d #%d (%s) index_type:%d\n", i, pidx->index_num, pidx->name, pidx->index_type);
 
 		pidx->num_rows = mdb_get_int32(mdb->alt_pg_buf, 
 				fmt->tab_cols_start_offset +
-				(pidx->index_num*fmt->tab_ridx_entry_size));
+				(col_defs[i]*fmt->tab_ridx_entry_size));
 		/*
 		fprintf(stderr, "ridx block1 i:%d data1:0x%08x data2:0x%08x\n",
 			i,
@@ -421,13 +396,14 @@ mdb_read_indices(MdbTableDef *table)
 
 		pidx->flags = read_pg_if_8(mdb, &cur_pos);
 		//fprintf(stderr, "pidx->first_pg:%d pidx->flags:0x%02x\n",	pidx->first_pg, pidx->flags);
-		if (!IS_JET3(mdb)) read_pg_if_n(mdb, NULL, &cur_pos, 5);
+		if (cur_pos < 0)
+			goto fail;
 	}
-	if (cur_pos < 0)
-		goto fail;
+	g_free(col_defs);
 	return table->indices;
 
 fail:
+	g_free(col_defs);
 	fprintf(stderr, "mdb_read_indices: unable to read the indexes of table %s; "
 			"the table definition may be corrupt\n", table->name);
 	mdb_free_indices(table->indices);
