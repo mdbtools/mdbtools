@@ -169,7 +169,7 @@ int mdb_find_row(MdbHandle *mdb, int row, int *start, size_t *len)
 	int rco = mdb->fmt->row_count_offset;
 	int next_start;
 
-	if (row > 1000) return -1;
+	if (row < 0 || row > 1000 || rco + 2 + row*2 + 2 > mdb->fmt->pg_size) return -1;
 
 	*start = mdb_get_int16(mdb->pg_buf, rco + 2 + row*2);
 	next_start = (row == 0) ? mdb->fmt->pg_size :
@@ -191,7 +191,7 @@ mdb_find_end_of_row(MdbHandle *mdb, int row)
 	int row_end;
 
 #if 1
-	if (row > 1000) return -1;
+	if (row < 0 || row > 1000 || rco + row*2 + 2 > mdb->fmt->pg_size) return -1;
 
 	row_end = (row == 0) ? mdb->fmt->pg_size :
 		mdb_get_int16(mdb->pg_buf, rco + row*2) & OFFSET_MASK;

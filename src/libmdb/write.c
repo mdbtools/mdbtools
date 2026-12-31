@@ -132,7 +132,8 @@ mdb_crack_row4(MdbHandle *mdb, unsigned int row_start, unsigned int row_end,
 {
 	unsigned int i;
 
-	if (bitmask_sz + 3 + row_var_cols*2 + 2 > row_end)
+	/* column count, offsets and end of data, number of offsets, null mask */
+	if (2 + (row_var_cols+1)*2 + 2 + bitmask_sz > row_end - row_start + 1)
 		return 0;
 
 	for (i=0; i<row_var_cols+1; i++) {
@@ -152,16 +153,16 @@ mdb_crack_row3(MdbHandle *mdb, unsigned int row_start, unsigned int row_end,
 
 	row_len = row_end - row_start + 1;
 	num_jumps = (row_len - 1) / 256;
+
+	/* column count, offsets and end of data, jump table, number of
+	 * offsets, null mask */
+	if (1 + (row_var_cols+1) + num_jumps + 1 + bitmask_sz > row_len)
+		return 0;
+
 	col_ptr = row_end - bitmask_sz - num_jumps - 1;
 	/* If last jump is a dummy value, ignore it */
 	if ((col_ptr-row_start-row_var_cols)/256 < num_jumps)
 		num_jumps--;
-
-	if (bitmask_sz + num_jumps + 1 > row_end)
-		return 0;
-
-	if (col_ptr >= (size_t)mdb->fmt->pg_size || col_ptr < row_var_cols)
-		return 0;
 
 	jumps_used = 0;
 	for (i=0; i<row_var_cols+1; i++) {
@@ -178,7 +179,7 @@ mdb_crack_row3(MdbHandle *mdb, unsigned int row_start, unsigned int row_end,
  * @brief Cracks a row buffer apart into its component fields.
  * @param table: Table that the row belongs to
  * @param row_start: offset to start of row on current page
- * @param row_size: offset to end of row on current page
+ * @param row_size: size of the row in bytes
  * @param fields: pointer to MdbField array to be populated by mdb_crack_row
  *
  *
@@ -208,33 +209,43 @@ mdb_crack_row(MdbTableDef *table, int row_start, size_t row_size, MdbField *fiel
 	unsigned int fixed_cols_found, row_fixed_cols;
 	unsigned int col_count_size;
 	unsigned int i;
-    unsigned int row_end = row_start + row_size - 1;
+	unsigned int row_end;
+
+	/* The sizes and offsets below come from the file. Check them against
+	 * the row, not just the page, or a corrupt row is decoded from the
+	 * bytes of its neighbours. */
+	col_count_size = IS_JET3(mdb) ? 1 : 2;
+	if (row_start < 0 || row_start > mdb->fmt->pg_size ||
+			row_size < col_count_size ||
+			row_size > (size_t)mdb->fmt->pg_size - row_start) {
+		fprintf(stderr, "warning: Invalid page buffer detected in mdb_crack_row.\n");
+		return -1;
+	}
+	row_end = (unsigned int)row_start + (unsigned int)row_size - 1;
 
 	if (mdb_get_option(MDB_DEBUG_ROW)) {
 		mdb_buffer_dump(pg_buf, row_start, row_size);
 	}
 
-	if (IS_JET3(mdb)) {
-		row_cols = mdb_get_byte(pg_buf, row_start);
-		col_count_size = 1;
-	} else {
-		row_cols = mdb_get_int16(pg_buf, row_start);
-		col_count_size = 2;
-	}
+	row_cols = IS_JET3(mdb) ? mdb_get_byte(pg_buf, row_start) :
+		mdb_get_int16(pg_buf, row_start);
 
 	bitmask_sz = (row_cols + 7) / 8;
-    if (bitmask_sz + !IS_JET3(mdb) >= row_end) {
+    if (col_count_size + bitmask_sz > row_size) {
         fprintf(stderr, "warning: Invalid page buffer detected in mdb_crack_row.\n");
         return -1;
     }
 
 	nullmask = (unsigned char*)pg_buf + row_end - bitmask_sz + 1;
 
-	/* read table of variable column locations */
-	if (table->num_var_cols > 0) {
+	/* read table of variable column locations. Their number is as wide as
+	 * the column count; a row without room for it has none. */
+	if (table->num_var_cols > 0 && 2*col_count_size + bitmask_sz <= row_size) {
 		row_var_cols = IS_JET3(mdb) ?
 			mdb_get_byte(pg_buf, row_end - bitmask_sz) :
 			mdb_get_int16(pg_buf, row_end - bitmask_sz - 1);
+	}
+	if (row_var_cols > 0) {
 		var_col_offsets = g_malloc((row_var_cols+1)*sizeof(int));
         int success = 0;
 		if (IS_JET3(mdb)) {
@@ -368,6 +379,9 @@ mdb_pack_row4(MdbTableDef *table, unsigned char *row_buffer, unsigned int num_fi
 			fields[i].offset = pos;
 			if (!fields[i].is_null && fields[i].siz > 0) {
 				memcpy(&row_buffer[pos], fields[i].value, fields[i].siz);
+			} else if (fields[i].siz > 0) {
+				/* don't store what the caller's buffer contained */
+				memset(&row_buffer[pos], 0, fields[i].siz);
 			}
 			pos += fields[i].siz;
 		}
@@ -424,6 +438,9 @@ mdb_pack_row3(MdbTableDef *table, unsigned char *row_buffer, unsigned int num_fi
 			fields[i].offset = pos;
 			if (!fields[i].is_null && fields[i].siz > 0) {
 				memcpy(&row_buffer[pos], fields[i].value, fields[i].siz);
+			} else if (fields[i].siz > 0) {
+				/* don't store what the caller's buffer contained */
+				memset(&row_buffer[pos], 0, fields[i].siz);
 			}
 			pos += fields[i].siz;
 		}
@@ -481,27 +498,18 @@ mdb_pack_row3(MdbTableDef *table, unsigned char *row_buffer, unsigned int num_fi
 int
 mdb_pack_row(MdbTableDef *table, unsigned char *row_buffer, int unsigned num_fields, MdbField *fields)
 {
-	/* Every caller packs into a MDB_PGSIZE buffer. Compute an upper
-	 * bound on the packed size first and refuse rows that cannot fit,
-	 * instead of writing past the end of the caller's buffer. */
-	{
-		unsigned int i;
-		size_t total = 2 + (num_fields + 7) / 8;
-		for (i = 0; i < num_fields; i++) {
-			if (fields[i].siz < 0)
-				return -1;
-			if (fields[i].is_fixed || !fields[i].is_null)
-				total += (size_t)fields[i].siz;
-			if (!fields[i].is_fixed)
-				total += 2; /* var column offset entry */
-			if (total > MDB_PGSIZE)
-				return -1;
-		}
-		if (total + 4 > MDB_PGSIZE)
-			return -1;
-	}
+	MdbHandle *mdb = table->entry->mdb;
+	size_t max_size = (size_t)mdb->fmt->pg_size;
+
+	if (max_size > MDB_PGSIZE)
+		max_size = MDB_PGSIZE;
+	/* Jet3 encodes num_fields and var_cols in single bytes */
+	if (IS_JET3(mdb) && num_fields > 255)
+		return -1;
 	if (table->is_temp_table) {
 		unsigned int i;
+		if (num_fields > table->num_cols)
+			return -1;
 		for (i=0; i<num_fields; i++) {
 			MdbColumn *c = g_ptr_array_index(table->columns, i);
 			fields[i].is_null = (fields[i].value) ? 0 : 1;
@@ -513,7 +521,30 @@ mdb_pack_row(MdbTableDef *table, unsigned char *row_buffer, int unsigned num_fie
 			}
 		}
 	}
-	if (IS_JET3(table->entry->mdb)) {
+	/* Compute an upper bound on the packed size against the page size
+	 * (including temp-table sizes set above) before writing to row_buffer. */
+	{
+		unsigned int i;
+		size_t total;
+		if (num_fields > max_size)
+			return -1;
+		total = 2 + (num_fields + 7) / 8;
+		for (i = 0; i < num_fields; i++) {
+			if (fields[i].siz < 0)
+				return -1;
+			if (!fields[i].is_null && fields[i].siz > 0 && !fields[i].value)
+				return -1;
+			if (fields[i].is_fixed || !fields[i].is_null)
+				total += (size_t)fields[i].siz;
+			if (!fields[i].is_fixed)
+				total += 2; /* var column offset (and worst-case jump) */
+			if (total > max_size)
+				return -1;
+		}
+		if (total + 4 > max_size)
+			return -1;
+	}
+	if (IS_JET3(mdb)) {
 		return mdb_pack_row3(table, row_buffer, num_fields, fields);
 	} else {
 		return mdb_pack_row4(table, row_buffer, num_fields, fields);
@@ -790,7 +821,8 @@ mdb_update_row(MdbTableDef *table)
     MdbHandle *mdb = entry->mdb;
     MdbField *fields;
     unsigned char row_buffer[4096];
-	size_t old_row_size, new_row_size;
+	size_t old_row_size;
+	int new_row_size;
     int num_fields;
 
 	if (!mdb->f->writable) {
@@ -803,7 +835,10 @@ mdb_update_row(MdbTableDef *table)
 		fprintf(stderr, "Updating a row stored on an overflow page is not supported\n");
 		return 0;
 	}
-	mdb_find_row(mdb, table->cur_row-1, &row_start, &old_row_size);
+	if (mdb_find_row(mdb, table->cur_row-1, &row_start, &old_row_size)) {
+		fprintf(stderr, "Invalid row, update will not occur\n");
+		return 0;
+	}
 	row_end = row_start + old_row_size - 1;
 
 	row_start &= 0x0FFF; /* remove flags */
@@ -843,6 +878,11 @@ mdb_update_row(MdbTableDef *table)
 	for (i=0;i<table->num_cols;i++) {
 		col = g_ptr_array_index(table->columns,i);
 		if (col->bind_ptr) {
+			if (!col->len_ptr) {
+				fprintf(stderr, "Column %s has no bound length, update will not occur\n", col->name);
+				g_free(fields);
+				return 0;
+			}
 			fields[i].value = col->bind_ptr;
 			fields[i].siz = *(col->len_ptr);
 		}
@@ -856,7 +896,7 @@ mdb_update_row(MdbTableDef *table)
 	}
 	if (mdb_get_option(MDB_DEBUG_WRITE))
 		mdb_buffer_dump(row_buffer, 0, new_row_size);
-	if (new_row_size > (old_row_size + mdb_pg_get_freespace(mdb))) {
+	if ((size_t)new_row_size > (old_row_size + mdb_pg_get_freespace(mdb))) {
 		fprintf(stderr, "No space left on this page, update will not occur\n");
 		return 0;
 	}
