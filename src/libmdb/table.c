@@ -254,6 +254,12 @@ void mdb_free_columns(GPtrArray *columns)
 			}
 			g_ptr_array_free(col->sargs, TRUE);
 		}
+		if (col->idx_sarg_cache) {
+			for (j=0; j<col->idx_sarg_cache->len; j++) {
+				g_free(g_ptr_array_index(col->idx_sarg_cache, j));
+			}
+			g_ptr_array_free(col->idx_sarg_cache, TRUE);
+		}
 		g_free(col);
 	}
 	g_ptr_array_free(columns, TRUE);
