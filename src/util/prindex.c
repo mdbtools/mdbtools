@@ -76,7 +76,8 @@ page_name(int page_type)
 void check_row(MdbHandle *mdb, MdbIndex *idx, guint32 pg, int row)
 {
 	MdbField fields[256];
-	unsigned int num_fields, i, j;
+	int num_fields;
+	unsigned int i, j;
 	int row_start;
 	size_t row_size;
 	MdbColumn *col;
@@ -84,29 +85,38 @@ void check_row(MdbHandle *mdb, MdbIndex *idx, guint32 pg, int row)
 	int elem;
 	MdbTableDef *table = idx->table; 
 	
-	mdb_read_pg(mdb, pg);
-	mdb_find_row(mdb, row, &row_start, &row_size);
+	if (table->num_cols > sizeof(fields) / sizeof(fields[0]) ||
+			!mdb_read_pg(mdb, pg) || mdb_find_row(mdb, row, &row_start, &row_size))
+		return;
 
-	num_fields = mdb_crack_row(table, row_start, row_start + row_size - 1,
+	num_fields = mdb_crack_row(table, row_start, row_size,
 		fields);
+	if (num_fields < 0) return;
+	if ((unsigned int)num_fields > table->num_cols)
+		num_fields = (int)table->num_cols;
 	for (i=0;i<idx->num_keys;i++) {
+		if (idx->key_col_num[i] < 1 || (unsigned int)idx->key_col_num[i] > table->num_cols)
+			continue;
 		col=g_ptr_array_index(table->columns,idx->key_col_num[i]-1);
-		if (col->col_type==MDB_TEXT) {
-			mdb_index_hash_text(mdb, buf, key);
-		}
-		for (j=0;j<num_fields;j++) {
+		for (j=0;j<(unsigned int)num_fields;j++) {
 			if (fields[j].colnum+1==idx->key_col_num[i]) {
 				elem = j;
 				break;
 			}
 		}
-		if (j==num_fields) {
+		if (j==(unsigned int)num_fields) {
 			fprintf(stderr, "ERROR Lost field #%d\n", idx->key_col_num[i]);
 			continue;
 		}
-		//j = idx->key_col_num[i];
-		strncpy(buf, fields[elem].value, fields[elem].siz);
-		buf[fields[elem].siz]=0;
+		if (!fields[elem].value || fields[elem].siz < 0)
+			continue;
+		size_t copy_len = (size_t)fields[elem].siz < sizeof(buf) - 1 ?
+			(size_t)fields[elem].siz : sizeof(buf) - 1;
+		memcpy(buf, fields[elem].value, copy_len);
+		buf[copy_len]=0;
+		if (col->col_type==MDB_TEXT) {
+			mdb_index_hash_text(mdb, buf, key);
+		}
 		//fprintf(stdout, "elem %d %d column %d %s %s\n",elem, fields[elem].colnum, idx->key_col_num[i], col->name, buf);
 		if (col->col_type == MDB_TEXT) {
 			// fprintf(stdout, "%s = %s \n", buf, key);
