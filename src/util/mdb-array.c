@@ -28,8 +28,7 @@ unsigned int j;
 MdbHandle *mdb;
 MdbTableDef *table;
 MdbColumn *col;
-/* doesn't handle tables > 256 columns.  Can that happen? */
-char *bound_values [256]; 
+char **bound_values;
 char delimiter [] = ", ";
 char quote_text = 1;
 int count = 0;
@@ -56,6 +55,8 @@ int started;
 	 if (!mdb_read_columns (table))
 	   exit (1);
 	 mdb_rewind_table (table);
+
+	 bound_values = g_malloc (table->num_cols * sizeof (char *));
 	 
 	 for (j = 0; j < table->num_cols; j++) 
 	   {
@@ -116,6 +117,7 @@ int started;
 	   {
 	     g_free (bound_values [j]);
 	   }
+	 g_free (bound_values);
 	 mdb_free_tabledef(table);
        }
  
