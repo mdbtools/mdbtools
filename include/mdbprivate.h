@@ -34,6 +34,7 @@
 #endif
 
 void mdbi_rc4(unsigned char *key, guint32 key_len, unsigned char *buf, guint32 buf_len);
+int mdbi_fixed_value_ok(MdbHandle *mdb, int col_type, int len);
 MdbBackend *mdbi_register_backend2(MdbHandle *mdb, char *backend_name, guint32 capabilities,
         const MdbBackendType *backend_type,
         const MdbBackendType *type_shortdate,

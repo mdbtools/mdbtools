@@ -255,8 +255,11 @@ mdb_test_sarg(MdbHandle *mdb, MdbColumn *col, MdbSargNode *node, MdbField *field
 	char tmpbuf[1024];
 	char* val;
 	int ret = 1;
-	/* Boolean values are stored in the null bitmap and are never NULL */
-	int is_null = (col->col_type != MDB_BOOL && field->is_null);
+	/* Boolean values are stored in the null bitmap and are never NULL.
+	 * A value too short for its type reads as NULL, as it does when bound. */
+	int is_null = (col->col_type != MDB_BOOL && (field->is_null ||
+		!field->value || field->siz < 0 ||
+		!mdbi_fixed_value_ok(mdb, col->col_type, field->siz)));
 
 	if (node->op == MDB_ISNULL)
 		return is_null;
@@ -281,15 +284,11 @@ mdb_test_sarg(MdbHandle *mdb, MdbColumn *col, MdbSargNode *node, MdbField *field
 			break;
 		case MDB_MONEY:
 			/* a 64 bit integer scaled by 10000 */
-			if (field->siz < 8)
-				return 0;
 			ret = mdb_test_double(node->op, mdb_sarg_node_double(node),
 				(long long)((unsigned long long)(guint32)mdb_get_int32(field->value, 0) |
 					((unsigned long long)(guint32)mdb_get_int32(field->value, 4) << 32)) / 10000.0);
 			break;
 		case MDB_NUMERIC:
-			if (field->siz < 17)
-				return 0;
 			ret = mdb_test_double(node->op, mdb_sarg_node_double(node),
 				mdb_numeric_to_double(field->value, col->col_prec));
 			break;
@@ -307,8 +306,12 @@ mdb_test_sarg(MdbHandle *mdb, MdbColumn *col, MdbSargNode *node, MdbField *field
 			break;
 		case MDB_MEMO:
 		case MDB_REPID:
-			val = mdb_col_to_string(mdb, mdb->pg_buf, field->start, col->col_type,
-				col->col_type == MDB_REPID ? field->siz : (gint32)mdb_get_int32(field->value, 0));
+			if (field->start < 0 ||
+					(size_t)field->start + (size_t)field->siz > (size_t)mdb->fmt->pg_size) {
+				ret = 0;
+				break;
+			}
+			val = mdb_col_to_string(mdb, mdb->pg_buf, field->start, col->col_type, field->siz);
 			//printf("%s\n",val);
 			ret = mdb_test_string(node, val);
 			g_free(val);
@@ -375,7 +378,9 @@ mdb_test_sarg_node_3vl(MdbHandle *mdb, MdbTableDef *table, MdbSargNode *node, Md
 		elem = mdb_find_sarg_field(table, col, fields, num_fields);
 		if (elem < 0)
 			return SARG_FALSE;
-		if (col->col_type != MDB_BOOL && fields[elem].is_null &&
+		if (col->col_type != MDB_BOOL && (fields[elem].is_null ||
+				!fields[elem].value || fields[elem].siz < 0 ||
+				!mdbi_fixed_value_ok(mdb, col->col_type, fields[elem].siz)) &&
 				node->op != MDB_ISNULL && node->op != MDB_NOTNULL)
 			return SARG_UNKNOWN;
 		return mdb_test_sarg(mdb, col, node, &fields[elem]) ? SARG_TRUE : SARG_FALSE;

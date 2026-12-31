@@ -19,6 +19,7 @@
 #include "mdbtools.h"
 #include "mdbprivate.h"
 
+#include <stdint.h>
 #include <time.h>
 
 #define OLE_BUFFER_SIZE (MDB_BIND_SIZE*64)
@@ -293,7 +294,7 @@ static int mdb_fixed_value_size(int col_type)
 }
 /* Check that a value of a fixed width type is long enough to decode, and
  * warn once per type and handle if it is not */
-static int mdb_fixed_value_ok(MdbHandle *mdb, int col_type, int len)
+int mdbi_fixed_value_ok(MdbHandle *mdb, int col_type, int len)
 {
 	int size = mdb_fixed_value_size(col_type);
 
@@ -311,7 +312,7 @@ mdb_xfer_bound_data(MdbHandle *mdb, int start, MdbColumn *col, int len)
 {
 int ret;
 	/* a truncated fixed width value would be decoded from past its end */
-	if (len && !mdb_fixed_value_ok(mdb, col->col_type, len)) {
+	if (len && !mdbi_fixed_value_ok(mdb, col->col_type, len)) {
 		col->cur_value_is_null = 1;
 		len = 0;
 	}
@@ -729,6 +730,9 @@ mdb_ole_read(MdbHandle *mdb, MdbColumn *col, void *ole_ptr, size_t chunk_size)
 	int row_start;
 	size_t len;
 
+	if (!ole_ptr)
+		return 0;
+
 	ole_len = mdb_get_int32(ole_ptr, 0);
 	mdb_debug(MDB_DEBUG_OLE,"ole len = %d ole flags = %02x",
 		ole_len & 0x00ffffff, ole_len >> 24);
@@ -737,7 +741,11 @@ mdb_ole_read(MdbHandle *mdb, MdbColumn *col, void *ole_ptr, size_t chunk_size)
 
 	if (ole_len & 0x80000000) {
 		/* inline ole field, if we can satisfy it, then do it */
-		len = col->cur_value_len - MDB_MEMO_OVERHEAD;
+		if (col->cur_value_len < MDB_MEMO_OVERHEAD ||
+				col->cur_value_start < 0 ||
+				(size_t)col->cur_value_start + (size_t)col->cur_value_len > (size_t)mdb->fmt->pg_size)
+			return 0;
+		len = (size_t)col->cur_value_len - MDB_MEMO_OVERHEAD;
 		if (chunk_size < len)
 			return 0;
 		if (col->bind_ptr)
@@ -803,9 +811,19 @@ void*
 mdb_ole_read_full(MdbHandle *mdb, MdbColumn *col, size_t *size)
 {
 	char ole_ptr[MDB_MEMO_OVERHEAD];
-	char *result = malloc(OLE_BUFFER_SIZE);
+	char *result;
 	size_t result_buffer_size = OLE_BUFFER_SIZE;
 	size_t len, pos, ole_len;
+	guint32 mark = 0, chunks = 0;
+
+	/* bind_ptr only holds an OLE header if a non-NULL OLE value was bound;
+	 * the type of the column comes from the file */
+	if (!col->bind_ptr || col->cur_value_is_null ||
+			col->col_type != MDB_OLE || col->cur_value_len < MDB_MEMO_OVERHEAD) {
+		if (size)
+			*size = 0;
+		return NULL;
+	}
 
 	memcpy(ole_ptr, col->bind_ptr, MDB_MEMO_OVERHEAD);
 	/* Stop at the declared length so that an LVAL chain pointing
@@ -814,13 +832,41 @@ mdb_ole_read_full(MdbHandle *mdb, MdbColumn *col, size_t *size)
 
 	/* col->bind_ptr is, by convention, mdb->bind_size bytes long */
 	len = mdb_ole_read(mdb, col, ole_ptr, mdb->bind_size);
+	if (len > result_buffer_size)
+		result_buffer_size = len;
+	result = malloc(result_buffer_size);
+	if (!result) {
+		fprintf(stderr, "Out of memory while reading OLE object\n");
+		if (size)
+			*size = 0;
+		return NULL;
+	}
 	memcpy(result, col->bind_ptr, len);
 	pos = len;
-	while (pos < ole_len && (len = mdb_ole_read_next(mdb, col, ole_ptr))) {
-		if (pos+len >= result_buffer_size) {
-			result_buffer_size += OLE_BUFFER_SIZE;
+	while (pos < ole_len && col->cur_blob_pg_row &&
+			col->cur_blob_pg_row != mark) {
+		/* Stop on a cyclic LVAL chain rather than allocating up to ole_len */
+		chunks++;
+		if ((chunks & (chunks - 1)) == 0)
+			mark = col->cur_blob_pg_row;
+		len = mdb_ole_read_next(mdb, col, ole_ptr);
+		if (!len)
+			break;
+		if (len > SIZE_MAX - pos) {
+			free(result);
+			if (size)
+				*size = 0;
+			return NULL;
+		}
+		if (pos + len > result_buffer_size) {
+			size_t needed = pos + len;
+			size_t grow = result_buffer_size <= SIZE_MAX - OLE_BUFFER_SIZE ?
+				result_buffer_size + OLE_BUFFER_SIZE : SIZE_MAX;
+			result_buffer_size = needed > grow ? needed : grow;
 			if ((result = reallocf(result, result_buffer_size)) == NULL) {
 				fprintf(stderr, "Out of memory while reading OLE object\n");
+				if (size)
+					*size = 0;
 				return NULL;
 			}
 		}
@@ -905,8 +951,9 @@ static char *mdb_memo_to_string(MdbHandle *mdb, int start, int size)
 	void *buf, *pg_buf = mdb->pg_buf;
 	char *text = g_malloc(mdb->bind_size);
 
-	if (size<MDB_MEMO_OVERHEAD) {
-		strcpy(text, "");
+	text[0] = '\0';
+	if (size < MDB_MEMO_OVERHEAD || start < 0 ||
+			(size_t)start + (size_t)size > (size_t)mdb->fmt->pg_size) {
 		return text;
 	} 
 
@@ -945,11 +992,19 @@ static char *mdb_memo_to_string(MdbHandle *mdb, int start, int size)
 	} else if ((memo_len & 0xff000000) == 0) { // assume all flags in MSB
 		/* multi-page memo field */
 		guint32 tmpoff = 0;
+		guint32 mark = 0, chunks = 0;
 		char *tmp;
 
+		if (memo_len == 0)
+			return text;
 		tmp = g_malloc(memo_len);
 		pg_row = mdb_get_int32(pg_buf, start+4);
 		do {
+			if (pg_row && (guint32)pg_row == mark)
+				break;
+			chunks++;
+			if ((chunks & (chunks - 1)) == 0)
+				mark = (guint32)pg_row;
 #if MDB_DEBUG
 			printf("Reading LVAL page %06x\n", pg_row >> 8);
 #endif
@@ -962,13 +1017,13 @@ static char *mdb_memo_to_string(MdbHandle *mdb, int start, int size)
 			printf("row num %d start %d len %d\n",
 				pg_row & 0xff, row_start, len);
 #endif
-			if (tmpoff + len - 4 > memo_len)
-				break;
-
 			/* Stop processing on zero length multiple page memo fields.
 			 * An empty chunk would not advance tmpoff, so a chain
 			 * pointing back to itself would never terminate. */
 			if (len <= 4)
+				break;
+
+			if (len - 4 > memo_len - tmpoff)
 				break;
 
 			memcpy(tmp + tmpoff, (char*)buf + row_start + 4, len - 4);
@@ -1162,7 +1217,7 @@ char *mdb_col_to_string(MdbHandle *mdb, void *buf, int start, int datatype, int 
 	float tf;
 	double td;
 
-	if (!mdb_fixed_value_ok(mdb, datatype, size))
+	if (!mdbi_fixed_value_ok(mdb, datatype, size))
 		return g_strdup("");
 
 	switch (datatype) {
