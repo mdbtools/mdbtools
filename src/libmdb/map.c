@@ -16,6 +16,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include <stdint.h>
 #include "mdbtools.h"
 
 static gint32
@@ -24,7 +25,7 @@ mdb_map_find_next0(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guin
 	guint32 pgnum, i, usage_bitlen;
 	unsigned char *usage_bitmap;
 
-	if (map_sz < 5) {
+	if (map_sz < 5 || start_pg >= (guint32)INT32_MAX) {
 		return 0;
 	}
 
@@ -35,7 +36,12 @@ mdb_map_find_next0(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guin
 	i = (start_pg >= pgnum) ? start_pg-pgnum+1 : 0;
 	for (; i<usage_bitlen; i++) {
 		if (usage_bitmap[i/8] & (1 << (i%8))) {
-			return pgnum + i;
+			/* a corrupt pgnum can wrap around or exceed signed gint32,
+			 * sending callers back to the same page forever */
+			guint32 next_pg = pgnum + i;
+			if (next_pg <= start_pg || next_pg > (guint32)INT32_MAX)
+				return 0;
+			return (gint32)next_pg;
 		}
 	}
 	/* didn't find anything */
@@ -54,7 +60,7 @@ mdb_map_find_next1(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guin
 	* map_ind gives us the starting usage_map entry
 	* offset gives us a page offset into the bitmap
 	*/
-	if (map_sz < 5) {
+	if (map_sz < 5 || start_pg >= (guint32)INT32_MAX) {
 		return 0;
 	}
 	usage_bitlen = (mdb->fmt->pg_size - 4) * 8;
@@ -77,7 +83,10 @@ mdb_map_find_next1(MdbHandle *mdb, unsigned char *map, unsigned int map_sz, guin
 		usage_bitmap = mdb->alt_pg_buf + 4;
 		for (i=offset; i<usage_bitlen; i++) {
 			if (usage_bitmap[i/8] & (1 << (i%8))) {
-				return map_ind*usage_bitlen + i;
+				guint64 next_pg = (guint64)map_ind * usage_bitlen + i;
+				if (next_pg <= start_pg || next_pg > (guint64)INT32_MAX)
+					return 0;
+				return (gint32)next_pg;
 			}
 		}
 		offset = 0;

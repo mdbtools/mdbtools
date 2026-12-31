@@ -983,18 +983,21 @@ mdb_copy_index_pg(MdbTableDef *table, MdbIndex *idx, MdbIndexPage *ipg)
 	unsigned char key_hash[256];
 	int keycol;
 
-	new_pg = mdb_new_leaf_pg(entry);
-
 	/* reinitial ipg pointers to start of page */
 	mdb_index_page_reset(mdb, ipg);
-	mdb_read_pg(mdb, ipg->pg);
+	if (!mdb_read_pg(mdb, ipg->pg))
+		return 0;
 
 	/* do we support this index type yet? */
-	if (idx->num_keys > 1) {
-		fprintf(stderr,"multikey indexes not yet supported, aborting\n");
+	if (idx->num_keys != 1) {
+		fprintf(stderr,"indexes without exactly one key not yet supported, aborting\n");
 		return 0;
 	}
 	keycol = idx->key_col_num[0];
+	if (keycol < 1 || (unsigned int)keycol > table->num_cols) {
+		fprintf(stderr,"invalid index key column %d, aborting\n", keycol);
+		return 0;
+	}
 	col = g_ptr_array_index (table->columns, keycol - 1);
 	if (!col->is_fixed) {
 		fprintf(stderr,"variable length key columns not yet supported, aborting\n");
@@ -1005,15 +1008,16 @@ mdb_copy_index_pg(MdbTableDef *table, MdbIndex *idx, MdbIndexPage *ipg)
 	if (col->col_size < 1 || col->col_size > (int)sizeof(key_hash) ||
 			!idx_fields[0].value || idx_fields[0].siz < col->col_size) {
 		fprintf(stderr,"invalid index key size %d, aborting\n", col->col_size);
-		g_free(new_pg);
 		return 0;
 	}
 
+	new_pg = mdb_new_leaf_pg(entry);
 	while (mdb_index_find_next_on_page(mdb, ipg)) {
 
 		/* check for compressed indexes.  */
 		if (ipg->len < col->col_size + 1) {
 			fprintf(stderr,"compressed indexes not yet supported, aborting\n");
+			g_free(new_pg);
 			return 0;
 		}
 		if (ipg->offset + ipg->len > mdb->fmt->pg_size) {
@@ -1046,12 +1050,14 @@ mdb_copy_index_pg(MdbTableDef *table, MdbIndex *idx, MdbIndexPage *ipg)
 
 	if (!row) {
 		fprintf(stderr,"missing indexes not yet supported, aborting\n");
+		g_free(new_pg);
 		return 0;
 	}
 	/* the new entry is a flag byte, the key and the 4 byte page/row
 	 * written at offset + 5 */
 	if (ipg->offset + 1 + col->col_size > mdb->fmt->pg_size ||
-			ipg->offset + 9 > mdb->fmt->pg_size) {
+			ipg->offset + 9 > mdb->fmt->pg_size ||
+			row >= sizeof(ipg->idx_starts) / sizeof(ipg->idx_starts[0])) {
 		fprintf(stderr,"no room for the new entry on the index page, aborting\n");
 		g_free(new_pg);
 		return 0;

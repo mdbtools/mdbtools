@@ -475,7 +475,8 @@ mdb_index_cache_sarg(MdbColumn *col, MdbSarg *sarg, MdbSarg *idx_sarg)
 
 	switch (col->col_type) {
 		case MDB_TEXT:
-		mdb_index_hash_text(col->table->mdbidx, sarg->value.s, idx_sarg->value.s);
+		mdb_index_hash_text(col->table->mdbidx ? col->table->mdbidx : col->table->entry->mdb,
+			sarg->value.s, idx_sarg->value.s);
 		break;
 
 		case MDB_LONGINT:
@@ -530,7 +531,7 @@ mdb_index_test_sargs(MdbHandle *mdb, MdbIndex *idx, char *buf, int len)
 	MdbTableDef *table = idx->table;
 	MdbSarg *idx_sarg;
 	MdbSarg *sarg;
-	MdbField field;
+	MdbField field = { 0 };
 	MdbSargNode node;
 	//int c_offset = 0, 
 	int c_len;
@@ -540,6 +541,8 @@ mdb_index_test_sargs(MdbHandle *mdb, MdbIndex *idx, char *buf, int len)
 	//fprintf(stderr,"\n");
 	for (i=0;i<idx->num_keys;i++) {
 		//c_offset++; /* the per column null indicator/flags */
+		if (idx->key_col_num[i] < 1 || (unsigned int)idx->key_col_num[i] > table->num_cols)
+			return 0;
 		col=g_ptr_array_index(table->columns,idx->key_col_num[i]-1);
 		/*
 		 * This will go away eventually
@@ -548,7 +551,7 @@ mdb_index_test_sargs(MdbHandle *mdb, MdbIndex *idx, char *buf, int len)
 			//c_len = strlen(&mdb->pg_buf[offset + c_offset]);
 			c_len = strlen(buf);
 		} else {
-			c_len = col->col_size;
+			c_len = (len >= 0 && len < col->col_size) ? len : col->col_size;
 			//fprintf(stderr,"Only text types currently supported.  How did we get here?\n");
 		}
 		/*
@@ -596,17 +599,21 @@ mdb_index_pack_bitmap(MdbHandle *mdb, MdbIndexPage *ipg)
 {
 	int mask_bit = 0;
 	int mask_pos = IS_JET3(mdb)?0x16:0x1b;
+	int jet_start = IS_JET3(mdb)?0xf8:0x1e0;
 	int mask_byte = 0;
 	int elem = 0;
+	int max_elems = (int)(sizeof(ipg->idx_starts) / sizeof(ipg->idx_starts[0]));
 	int len, start, i;
 
 	start = ipg->idx_starts[elem++];
 
-	while (start) {
+	while (start && elem < max_elems && mask_pos < jet_start) {
 		//fprintf(stdout, "elem %d is %d\n", elem, ipg->idx_starts[elem]);
+		if (ipg->idx_starts[elem] < start)
+			break;
 		len = ipg->idx_starts[elem] - start;
 		//fprintf(stdout, "len is %d\n", len);
-		for (i=0; i < len; i++) {
+		for (i=0; i < len && mask_pos < jet_start; i++) {
 			mask_bit++;
 			if (mask_bit==8) {
 				mask_bit=0;
@@ -615,14 +622,17 @@ mdb_index_pack_bitmap(MdbHandle *mdb, MdbIndexPage *ipg)
 			}
 			/* upon reaching the len, set the bit */
 		}
+		if (mask_pos >= jet_start)
+			break;
 		mask_byte = (1 << mask_bit) | mask_byte;
 		//fprintf(stdout, "mask byte is %02x at %d\n", mask_byte, mask_pos);
 		start = ipg->idx_starts[elem++];
 	}
 	/* flush the last byte if any */
-	mdb->pg_buf[mask_pos++] = mask_byte;
+	if (mask_pos < jet_start)
+		mdb->pg_buf[mask_pos++] = mask_byte;
 	/* remember to zero the rest of the bitmap */
-	for (i = mask_pos; i < 0xf8; i++) {
+	for (i = mask_pos; i < jet_start; i++) {
 		mdb->pg_buf[mask_pos++] = 0;
 	}
 	return 0;
@@ -693,6 +703,9 @@ mdb_index_find_next_on_page(MdbHandle *mdb, MdbIndexPage *ipg)
 		return 0;
 	if (ipg->idx_starts[ipg->start_pos + 1] <= ipg->idx_starts[ipg->start_pos])
 		return 0;
+	/* the bitmap can describe a few more bytes than the page has */
+	if (ipg->idx_starts[ipg->start_pos + 1] > mdb->fmt->pg_size)
+		return 0;
 	ipg->len = ipg->idx_starts[ipg->start_pos+1] - ipg->idx_starts[ipg->start_pos];
 	ipg->start_pos++;
 	//fprintf(stdout, "Start pos %d\n", ipg->start_pos);
@@ -723,6 +736,7 @@ mdb_find_next_leaf(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain)
 	guint passed = 0;
 
 	ipg = mdb_index_read_bottom_pg(mdb, idx, chain);
+	if (!ipg) return NULL;
 
 	/*
 	 * If we are at the first page deep and it's not an index page then
@@ -747,7 +761,10 @@ mdb_find_next_leaf(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain)
 			//printf("find_next_on_page returned 0\n");
 			return 0;
 		}
-		pg = mdb_get_int32_msb(mdb->pg_buf, ipg->offset + ipg->len - 3) >> 8;
+		if (ipg->len < 4 || ipg->offset + ipg->len > mdb->fmt->pg_size)
+			return NULL;
+		/* the last 3 bytes of the entry */
+		pg = mdb_get_int32_msb(mdb->pg_buf, ipg->offset + ipg->len - 4) & 0xffffff;
 		//printf("Looking at pg %lu at %lu %d\n", pg, ipg->offset, ipg->len);
 		ipg->offset += ipg->len;
 
@@ -769,7 +786,15 @@ static MdbIndexPage *
 mdb_chain_add_page(MdbHandle *mdb, MdbIndexChain *chain, guint32 pg)
 {
 	MdbIndexPage *ipg;
+	int i;
 
+	/* Reject a child page already on the active path. */
+	for (i = 0; i < chain->cur_depth; i++) {
+		if (chain->pages[i].pg == pg) {
+			fprintf(stderr, "Index page %" G_GUINT32_FORMAT " refers back to itself\n", pg);
+			return NULL;
+		}
+	}
 	if (chain->cur_depth >= MDB_MAX_INDEX_DEPTH) {
 		fprintf(stderr,"Error! maximum index depth of %d exceeded.  This is probably due to a programming bug, If you are confident that your indexes really are this deep, adjust MDB_MAX_INDEX_DEPTH in mdbtools.h and recompile.\n", MDB_MAX_INDEX_DEPTH);
 		return NULL;
@@ -808,7 +833,9 @@ mdb_index_read_bottom_pg(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain)
 		ipg->len = 0; 
 	}
 
-	mdb_read_pg(mdb, ipg->pg);
+	/* pg_buf still holds another page if this one can't be read */
+	if (!mdb_read_pg(mdb, ipg->pg))
+		return 0;
 
 	return ipg;
 }
@@ -861,6 +888,7 @@ mdb_index_find_next(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain, guint32
 	int passed = 0;
 	int idx_sz;
 	int idx_start = 0;
+	char key[sizeof(ipg->cache_value) + 1] = "";
 	unsigned short compress_bytes;
 	MdbColumn *col;
 	guint32 pg_row;
@@ -885,11 +913,18 @@ mdb_index_find_next(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain, guint32
 				//fprintf(stdout,"in cleanup mode\n");
 
 				if (!chain->last_leaf_found) return 0;
-				mdb_read_pg(mdb, chain->last_leaf_found);
-				chain->last_leaf_found = mdb_get_int32(
-					mdb->pg_buf, 0x0c);
+				if (!mdb_read_pg(mdb, chain->last_leaf_found))
+					return 0;
+				{
+					guint32 next_leaf = mdb_get_int32(mdb->pg_buf, 0x0c);
+					if (!next_leaf || next_leaf == chain->last_leaf_found)
+						return 0;
+					chain->last_leaf_found = next_leaf;
+				}
 				//printf("next leaf %lu\n", chain->last_leaf_found);
-				mdb_read_pg(mdb, chain->last_leaf_found);
+				if (!mdb_read_pg(mdb, chain->last_leaf_found) ||
+						mdb->pg_buf[0] != MDB_PAGE_LEAF)
+					return 0;
 				/* reuse the chain for cleanup mode */
 				chain->cur_depth = 1;
 				ipg = &chain->pages[0];
@@ -933,7 +968,10 @@ mdb_index_find_next(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain, guint32
 		}
 
 		//idx_start = ipg->offset + (ipg->len - 4 - idx_sz);
-		passed = mdb_index_test_sargs(mdb, idx, (char *)(ipg->cache_value), idx_sz);
+		/* text keys are used as strings, and one that fills cache_value
+		 * is not terminated */
+		memcpy(key, ipg->cache_value, sizeof(ipg->cache_value));
+		passed = mdb_index_test_sargs(mdb, idx, key, idx_sz);
 		if (passed) ipg->rc=1; else if (ipg->rc) return 0;
 
 		ipg->offset += ipg->len;
@@ -986,6 +1024,8 @@ mdb_index_find_row(MdbHandle *mdb, MdbIndex *idx, MdbIndexChain *chain, guint32 
 				return 0;
 		}
 		/* test row and pg */
+		if (ipg->len < 4 || ipg->offset + ipg->len > mdb->fmt->pg_size)
+			return 0;
 		datapg_row = mdb_get_int32_msb(mdb->pg_buf, ipg->offset + ipg->len - 4);
 		if (pg_row == datapg_row) {
 			passed = 1;
