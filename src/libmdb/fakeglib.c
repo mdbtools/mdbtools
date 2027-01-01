@@ -51,11 +51,12 @@ int g_str_equal(const void *str1, const void *str2) {
 char **g_strsplit(const char *haystack, const char *needle, int max_tokens) {
     char **ret = NULL;
     char *found = NULL;
+    const char *p = haystack;
     size_t components = 2; // last component + terminating NULL
     
-    while ((found = strstr(haystack, needle))) {
+    while ((found = strstr(p, needle))) {
         components++;
-        haystack = found + strlen(needle);
+        p = found + strlen(needle);
     }
 
     ret = calloc(components, sizeof(char *));
