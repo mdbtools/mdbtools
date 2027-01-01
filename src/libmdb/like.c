@@ -20,6 +20,31 @@
 #include <string.h>
 #include "mdbtools.h"
 
+/* Length in bytes of the UTF-8 character at @p, or 1 if @p does not
+ * start a valid UTF-8 sequence (so non-UTF-8 bytes keep matching
+ * byte-wise, as before). */
+static int mdb_utf8_char_len(const char *p)
+{
+	unsigned char c = (unsigned char)*p;
+	int len, i;
+
+	if (c < 0x80)
+		return 1;
+	if ((c & 0xE0) == 0xC0)
+		len = 2;
+	else if ((c & 0xF0) == 0xE0)
+		len = 3;
+	else if ((c & 0xF8) == 0xF0)
+		len = 4;
+	else
+		return 1;
+	for (i = 1; i < len; i++) {
+		if (((unsigned char)p[i] & 0xC0) != 0x80)
+			return 1;
+	}
+	return len;
+}
+
 /**
  *
  * @param s: String to search within.
@@ -49,7 +74,8 @@ int mdb_like_cmp(char *s, char *r)
 	 * the work by O(strlen(s) * strlen(r)) with no recursion. */
 	while (*s) {
 		if (*r == '_') {
-			s++;
+			/* '_' matches one character, not one byte. */
+			s += mdb_utf8_char_len(s);
 			r++;
 		} else if (*r == '%') {
 			star_r = ++r;
@@ -60,7 +86,8 @@ int mdb_like_cmp(char *s, char *r)
 		} else if (star_r) {
 			/* Let the last '%' consume one more character. */
 			r = star_r;
-			s = ++star_s;
+			star_s += mdb_utf8_char_len(star_s);
+			s = star_s;
 		} else {
 			return 0;
 		}
