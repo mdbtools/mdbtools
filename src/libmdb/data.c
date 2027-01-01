@@ -1096,7 +1096,7 @@ mdb_date_to_tm(double td, struct tm *t)
 	/* Dates before 12/30/1899 are negative. As in VB/COM DATE values,
 	 * the integer part is the (signed) day offset and the fractional
 	 * part is the (unsigned) time of day, so -1.5 is 12/29/1899 12:00. */
-	if (td < -693593.0 || td >= 2958466.0) // Between 1/1/0001 and 12/31/9999
+	if (!(td >= -693593.0 && td < 2958466.0)) // Between 1/1/0001 and 12/31/9999; also rejects NaN
 		return;
 
 	yr = 1;
