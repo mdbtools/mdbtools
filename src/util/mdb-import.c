@@ -16,6 +16,8 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
  */
 
+#include <errno.h>
+
 #include "mdbtools.h"
 #include "mdbver.h"
 
@@ -31,11 +33,19 @@ free_values(MdbField *fields, int num_fields)
 			g_free(fields[i].value);
 	}
 }
+static int
+convert_int(char *s, long min, long max, long *value)
+{
+	char *c;
+
+	errno = 0;
+	*value = strtol(s, &c, 10);
+	return c == s || *c || errno || *value < min || *value > max;
+}
 int
 convert_field(MdbColumn *col, char *s, MdbField *field)
 {
-	char *c;
-	MdbAny any;
+	long value;
 
 	field->colnum = col->col_num;
 	field->is_fixed = col->is_fixed;
@@ -48,35 +58,35 @@ convert_field(MdbColumn *col, char *s, MdbField *field)
 			field->siz = strlen(s);
 			break;
 		case MDB_BYTE:
-			any.i = strtol(s, &c, 16);
-			if (*c) return 1;
-			field->siz = mdb_col_fixed_size(col);
+			if (convert_int(s, 0, 255, &value)) return 1;
+			field->siz = 1;
 			field->value = g_malloc(field->siz);
-			((unsigned char *)field->value)[0] = any.i;
+			((unsigned char *)field->value)[0] = value;
 			break;
 		case MDB_INT:
-			any.i = strtol(s, &c, 16);
-			if (*c) return 1;
+			if (convert_int(s, -32768, 32767, &value)) return 1;
 			field->siz = mdb_col_fixed_size(col);
 			field->value = g_malloc(field->siz);
-			mdb_put_int16(field->value, 0, any.i);
+			mdb_put_int16(field->value, 0, value);
 			break;
 		case MDB_LONGINT:
-			any.i = strtol(s, &c, 16);
-			if (*c) return 1;
+			if (convert_int(s, -2147483647L - 1, 2147483647L, &value)) return 1;
 			field->siz = mdb_col_fixed_size(col);
 			field->value = g_malloc(field->siz);
-			mdb_put_int32(field->value, 0, any.i);
+			mdb_put_int32(field->value, 0, value);
 			break;
 		case MDB_BOOL:
-			if (*s == '1') {
-				field->is_null = 1;
-			} else if (*s == '0') {
+			/* the value is stored in the null mask, where
+			 * "not null" is true */
+			if (!strcmp(s, "1")) {
 				field->is_null = 0;
+			} else if (!strcmp(s, "0")) {
+				field->is_null = 1;
 			} else {
-				fprintf(stderr, "%c is not a valid value for type BOOLEAN\n", *s);
+				fprintf(stderr, "%s is not a valid value for type BOOLEAN\n", s);
 				return 1;
 			}
+			break;
 			/*
 		case MDB_FLOAT:
 			any.d = strtod(s, &c);
@@ -137,13 +147,15 @@ prep_row(MdbTableDef *table, char *line, MdbField *fields, char *delim)
 			fields[i].is_fixed = col->is_fixed;
 			fields[i].is_null = 1;
 			fields[i].value = NULL;
-			fields[i].siz = 0;
+			/* a NULL still takes up its space in the fixed columns */
+			fields[i].siz = col->is_fixed && col->col_type != MDB_BOOL ?
+				col->col_size : 0;
 			count++;
 			continue;
 		}
-		if (s[0]=='"' && s[strlen(s)-1]=='"') {
+		if (strlen(s) > 1 && s[0]=='"' && s[strlen(s)-1]=='"') {
 			s[strlen(s)-1] = '\0';
-			memmove(s+1, s, strlen(s));
+			memmove(s, s+1, strlen(s));
 		}
 		printf("field = %s\n", s);
 		if (convert_field(col, s, &fields[i])) {
