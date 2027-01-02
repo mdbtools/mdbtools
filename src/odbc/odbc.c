@@ -2284,7 +2284,22 @@ SQLRETURN SQL_API SQLGetData(
 			struct tm tmp_t = { 0 };
 			mdb_date_to_tm(mdb_get_double(mdb->pg_buf, col->cur_value_start), &tmp_t);
 
-			if (mdb_col_is_shortdate(col)) {
+			if (fCType == SQL_C_BINARY) {
+				if (cbValueMax < 0) {
+					strcpy(stmt->sqlState, "HY090"); // Invalid string or buffer length
+					return SQL_ERROR;
+				}
+				// the structure that SQL_C_DEFAULT returns, if it fits
+				fCType = _odbc_get_client_type(col);
+				if (cbValueMax < (SQLLEN)(fCType == SQL_TYPE_DATE ? sizeof(DATE_STRUCT) : sizeof(TIMESTAMP_STRUCT))) {
+					strcpy(stmt->sqlState, "22003"); // Numeric value out of range
+					return SQL_ERROR;
+				}
+			}
+			switch (fCType) {
+			case SQL_C_DATE:
+			case SQL_C_TYPE_DATE:
+			{
 				DATE_STRUCT sql_dt;
 				sql_dt.year     = tmp_t.tm_year + 1900;
 				sql_dt.month    = tmp_t.tm_mon + 1;
@@ -2292,7 +2307,23 @@ SQLRETURN SQL_API SQLGetData(
 				*(DATE_STRUCT*)rgbValue = sql_dt;
 				if (pcbValue)
 					*pcbValue = sizeof(DATE_STRUCT);
-			} else {
+				break;
+			}
+			case SQL_C_TIME:
+			case SQL_C_TYPE_TIME:
+			{
+				TIME_STRUCT sql_tm;
+				sql_tm.hour     = tmp_t.tm_hour;
+				sql_tm.minute   = tmp_t.tm_min;
+				sql_tm.second   = tmp_t.tm_sec;
+				*(TIME_STRUCT*)rgbValue = sql_tm;
+				if (pcbValue)
+					*pcbValue = sizeof(TIME_STRUCT);
+				break;
+			}
+			case SQL_C_TIMESTAMP:
+			case SQL_C_TYPE_TIMESTAMP:
+			{
 				TIMESTAMP_STRUCT sql_ts;
 				sql_ts.year     = tmp_t.tm_year + 1900;
 				sql_ts.month    = tmp_t.tm_mon + 1;
@@ -2305,6 +2336,11 @@ SQLRETURN SQL_API SQLGetData(
 				*(TIMESTAMP_STRUCT*)rgbValue = sql_ts;
 				if (pcbValue)
 					*pcbValue = sizeof(TIMESTAMP_STRUCT);
+				break;
+			}
+			default:
+				strcpy(stmt->sqlState, "07006"); // Not allowed
+				return SQL_ERROR;
 			}
 			break;
 		}

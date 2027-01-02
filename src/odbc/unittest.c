@@ -878,6 +878,37 @@ static int test_get_data_bool(HSTMT hstmt)
 	return 0;
 }
 
+/* Date/Time columns must be returned in the structure the caller asked for */
+static int test_get_data_datetime(HSTMT hstmt)
+{
+	DATE_STRUCT date;
+	TIME_STRUCT time;
+	TIMESTAMP_STRUCT ts;
+
+	memset(&date, 0, sizeof(date));
+	memset(&time, 0, sizeof(time));
+	memset(&ts, 0, sizeof(ts));
+	ts.year = date.year = 1994;
+	ts.month = date.month = 8;
+	ts.day = date.day = 4;
+
+	printf("\nTesting SQLGetData on a Date/Time column...\n");
+	if (exec_and_fetch(hstmt, "SELECT OrderDate FROM Orders WHERE OrderID = 10248"))
+		return 1;
+	if (check_get_data(hstmt, "SQL_C_TYPE_DATE", SQL_C_TYPE_DATE, sizeof(date), SQL_SUCCESS, &date, sizeof(date), sizeof(date))
+			|| check_get_data(hstmt, "SQL_C_TYPE_TIME", SQL_C_TYPE_TIME, sizeof(time), SQL_SUCCESS, &time, sizeof(time), sizeof(time))
+			|| check_get_data(hstmt, "SQL_C_TYPE_TIMESTAMP", SQL_C_TYPE_TIMESTAMP, sizeof(ts), SQL_SUCCESS, &ts, sizeof(ts), sizeof(ts))
+			|| check_get_data(hstmt, "SQL_C_BINARY", SQL_C_BINARY, sizeof(ts), SQL_SUCCESS, &ts, sizeof(ts), sizeof(ts))
+			|| check_get_data(hstmt, "SQL_C_BINARY into 4 bytes", SQL_C_BINARY, 4, SQL_ERROR, "", 0, 0)
+			|| check_sqlstate(hstmt, "SQL_C_BINARY into 4 bytes", "22003")
+			|| check_get_data(hstmt, "SQL_C_SLONG", SQL_C_SLONG, 4, SQL_ERROR, "", 0, 0)
+			|| check_sqlstate(hstmt, "SQL_C_SLONG", "07006"))
+		return 1;
+	SQLFreeStmt(hstmt, SQL_CLOSE);
+	printf("Date/Time column test passed.\n");
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 int i;
@@ -1146,6 +1177,9 @@ int i;
 		return 1;
 
 	if (test_get_data_bool(hstmt))
+		return 1;
+
+	if (test_get_data_datetime(hstmt))
 		return 1;
 
 	if (test_exact_numeric_conversions(hstmt))
