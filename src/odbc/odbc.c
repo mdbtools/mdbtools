@@ -863,7 +863,10 @@ SQLRETURN SQL_API SQLDescribeCol(
 		*pfSqlType = _odbc_get_client_type(col);
 	}
 	if (pcbColDef) {
-		*pcbColDef = _odbc_is_exact_numeric(col) ? _odbc_get_col_precision(col) : col->col_size;
+		if (col->col_type == MDB_BOOL)
+			*pcbColDef = 1; // col_size is 0
+		else
+			*pcbColDef = _odbc_is_exact_numeric(col) ? _odbc_get_col_precision(col) : col->col_size;
 	}
 	if (pibScale) {
 		*pibScale = _odbc_get_col_scale(col);
@@ -1935,26 +1938,8 @@ SQLRETURN SQL_API SQLGetData(
 	 	return SQL_ERROR;
 	}
 
-	if (col->col_type == MDB_BOOL) {
-		// bool cannot be null
-		if (fCType == SQL_C_CHAR) {
-			((SQLCHAR *)rgbValue)[0] = col->cur_value_len ? '0' : '1';
-			((SQLCHAR *)rgbValue)[1] = '\0';
-			if (pcbValue)
-				*pcbValue = sizeof(SQLCHAR);
-		} else if (fCType == SQL_C_WCHAR) {
-			((SQLWCHAR *)rgbValue)[0] = col->cur_value_len ? '0' : '1';
-			((SQLWCHAR *)rgbValue)[1] = '\0';
-			if (pcbValue)
-				*pcbValue = sizeof(SQLWCHAR);
-		} else {
-			*(BOOL*)rgbValue = col->cur_value_len ? 0 : 1;
-			if (pcbValue)
-				*pcbValue = 1;
-	        }
-		return SQL_SUCCESS;
-	}
-	if (col->cur_value_len == 0) {
+	// bool cannot be null
+	if (col->col_type != MDB_BOOL && col->cur_value_len == 0) {
 		/* When NULL data is retrieved, non-null pcbValue is
 		   required */
 		if (!pcbValue) {
@@ -1984,6 +1969,33 @@ SQLRETURN SQL_API SQLGetData(
 		if (fCType == SQL_NUMERIC || fCType == SQL_DECIMAL)
 			fCType = SQL_C_CHAR;
 	}
+	if (col->col_type == MDB_BOOL) {
+		const SQLLEN charsize = fCType == SQL_C_WCHAR ? sizeof(SQLWCHAR) : sizeof(SQLCHAR);
+		intValue = col->cur_value_len ? 0 : 1;
+		if (fCType != SQL_C_CHAR && fCType != SQL_C_WCHAR && fCType != SQL_C_BINARY)
+			goto to_integer_type;
+		if (cbValueMax < 0) {
+			strcpy(stmt->sqlState, "HY090"); // Invalid string or buffer length
+			return SQL_ERROR;
+		}
+		// one digit and the terminator, or a single byte
+		if (cbValueMax < (fCType == SQL_C_BINARY ? 1 : 2 * charsize)) {
+			strcpy(stmt->sqlState, "22003"); // Numeric value out of range
+			return SQL_ERROR;
+		}
+		if (fCType == SQL_C_WCHAR) {
+			((SQLWCHAR *)rgbValue)[0] = '0' + intValue;
+			((SQLWCHAR *)rgbValue)[1] = '\0';
+		} else if (fCType == SQL_C_CHAR) {
+			((SQLCHAR *)rgbValue)[0] = '0' + intValue;
+			((SQLCHAR *)rgbValue)[1] = '\0';
+		} else {
+			((SQLCHAR *)rgbValue)[0] = (SQLCHAR)intValue;
+		}
+		if (pcbValue)
+			*pcbValue = charsize;
+		return SQL_SUCCESS;
+	}
 	if (fCType == SQL_C_CHAR || fCType == SQL_C_WCHAR)
 		goto to_c_char;
 	switch(col->col_type) {
@@ -1998,6 +2010,15 @@ SQLRETURN SQL_API SQLGetData(
 			goto to_integer_type;
 		to_integer_type:
 			switch (fCType) {
+			case SQL_C_BIT:
+				if (intValue<0 || intValue>1) {
+					strcpy(stmt->sqlState, "22003"); // Numeric value out of range
+					return SQL_ERROR;
+				}
+				*(SQLCHAR*)rgbValue = (SQLCHAR)intValue;
+				if (pcbValue)
+					*pcbValue = sizeof(SQLCHAR);
+				break;
 			case SQL_C_UTINYINT:
 				if (intValue<0 || intValue>UCHAR_MAX) {
 					strcpy(stmt->sqlState, "22003"); // Numeric value out of range
