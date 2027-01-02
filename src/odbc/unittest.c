@@ -504,7 +504,7 @@ static int check_sqlstate(HSTMT hstmt, const char *what, const char *expected)
 /* Converting currency values to numeric C types */
 static int test_exact_numeric_conversions(HSTMT hstmt)
 {
-	SQLCHAR buf[4];
+	SQLCHAR buf[4], state[6];
 	SQL_NUMERIC_STRUCT ns;
 	SQLLEN ind, disp = 0;
 	double d = 0;
@@ -542,7 +542,7 @@ static int test_exact_numeric_conversions(HSTMT hstmt)
 		fprintf(stderr, "SQL_C_SBIGINT: %d, expected 21\n", (int)big);
 		return 1;
 	}
-	SQLError(SQL_NULL_HENV, SQL_NULL_HDBC, hstmt, buf, NULL, NULL, 0, NULL);
+	SQLError(SQL_NULL_HENV, SQL_NULL_HDBC, hstmt, state, NULL, NULL, 0, NULL);
 
 	if (fetch_price(hstmt))
 		return 1;
@@ -576,7 +576,7 @@ static int test_exact_numeric_conversions(HSTMT hstmt)
 	}
 	if (check_sqlstate(hstmt, "SQL_C_CHAR into 4 bytes", "01004"))
 		return 1;
-	if (SQLError(SQL_NULL_HENV, SQL_NULL_HDBC, hstmt, buf, NULL, NULL, 0, NULL) != SQL_NO_DATA_FOUND) {
+	if (SQLError(SQL_NULL_HENV, SQL_NULL_HDBC, hstmt, state, NULL, NULL, 0, NULL) != SQL_NO_DATA_FOUND) {
 		fprintf(stderr, "SQLError reported the same diagnostic twice\n");
 		return 1;
 	}
@@ -767,6 +767,159 @@ static int test_params(HDBC hdbc, HSTMT hstmt)
 	SQLFreeStmt(hstmt, SQL_CLOSE);
 	SQLFreeStmt(hstmt, SQL_RESET_PARAMS);
 	printf("Query parameter test passed.\n");
+	return 0;
+}
+
+static int exec_and_fetch(HSTMT hstmt, const char *sql)
+{
+	SQLFreeStmt(hstmt, SQL_CLOSE);
+	SQLFreeStmt(hstmt, SQL_UNBIND);
+	if (SQLExecDirect(hstmt, (SQLCHAR *)sql, SQL_NTS) != SQL_SUCCESS
+			|| SQLFetch(hstmt) != SQL_SUCCESS) {
+		printStatementError(hstmt, (char *)sql);
+		return 1;
+	}
+	return 0;
+}
+
+/* SQLGetData must write no more than the requested C type (or cbValueMax) holds.
+ * buf[] is filled with 0xA5, so a write past the value shows without a sanitizer. */
+static int check_get_data(HSTMT hstmt, const char *what, SQLSMALLINT ctype, SQLLEN max,
+		SQLRETURN expected_ret, const void *expected, size_t expected_len, SQLLEN expected_ind)
+{
+	union { SQLCHAR b[64]; double align; } buf;
+	SQLLEN ind = 0;
+	SQLRETURN ret;
+	size_t i;
+
+	memset(buf.b, 0xA5, sizeof(buf.b));
+	ret = SQLGetData(hstmt, 1, ctype, buf.b, max, &ind);
+	if (ret != expected_ret) {
+		fprintf(stderr, "%s: returned %d, expected %d\n", what, ret, expected_ret);
+		return 1;
+	}
+	if (memcmp(buf.b, expected, expected_len) != 0) {
+		fprintf(stderr, "%s: unexpected value\n", what);
+		return 1;
+	}
+	for (i = expected_len; i < sizeof(buf.b); i++) {
+		if (buf.b[i] != 0xA5) {
+			fprintf(stderr, "%s: byte %d was overwritten, only %d expected\n",
+					what, (int)i, (int)expected_len);
+			return 1;
+		}
+	}
+	if (ind != expected_ind) {
+		fprintf(stderr, "%s: length %d, expected %d\n", what, (int)ind, (int)expected_ind);
+		return 1;
+	}
+	printf("  %s: %d bytes written\n", what, (int)expected_len);
+	return 0;
+}
+
+/* Boolean columns are described as SQL_BIT, whose C type is one byte */
+static int test_get_data_bool(HSTMT hstmt)
+{
+	const SQLCHAR bit = 1;
+	const SQLSMALLINT num = 1;
+	const SQLWCHAR wide[2] = { '1', 0 };
+	SQLCHAR name[64], bound[4];
+	SQLLEN ind = 0;
+	SQLSMALLINT len, type, scale, nullable;
+	SQLULEN size;
+
+	printf("\nTesting SQLGetData on a boolean column...\n");
+	if (exec_and_fetch(hstmt, "SELECT Discontinued FROM Products WHERE ProductID = 5"))
+		return 1;
+	if (check_get_data(hstmt, "SQL_C_BIT", SQL_C_BIT, 1, SQL_SUCCESS, &bit, 1, 1)
+			|| check_get_data(hstmt, "SQL_C_BIT, length 0 (ignored)", SQL_C_BIT, 0, SQL_SUCCESS, &bit, 1, 1)
+			|| check_get_data(hstmt, "SQL_C_DEFAULT", SQL_C_DEFAULT, 1, SQL_SUCCESS, &bit, 1, 1)
+			|| check_get_data(hstmt, "SQL_C_SSHORT", SQL_C_SSHORT, sizeof(num), SQL_SUCCESS, &num, sizeof(num), sizeof(num))
+			|| check_get_data(hstmt, "SQL_C_BINARY", SQL_C_BINARY, 1, SQL_SUCCESS, &bit, 1, 1)
+			|| check_get_data(hstmt, "SQL_C_CHAR", SQL_C_CHAR, 2, SQL_SUCCESS, "1", 2, 1)
+			|| check_get_data(hstmt, "SQL_C_WCHAR", SQL_C_WCHAR, sizeof(wide), SQL_SUCCESS, wide, sizeof(wide), sizeof(SQLWCHAR))
+			|| check_get_data(hstmt, "SQL_C_CHAR into 1 byte", SQL_C_CHAR, 1, SQL_ERROR, "", 0, 0)
+			|| check_sqlstate(hstmt, "SQL_C_CHAR into 1 byte", "22003")
+			|| check_get_data(hstmt, "SQL_C_CHAR, length -1", SQL_C_CHAR, -1, SQL_ERROR, "", 0, 0)
+			|| check_sqlstate(hstmt, "SQL_C_CHAR, length -1", "HY090")
+			|| check_get_data(hstmt, "SQL_C_BINARY into 0 bytes", SQL_C_BINARY, 0, SQL_ERROR, "", 0, 0)
+			|| check_sqlstate(hstmt, "SQL_C_BINARY into 0 bytes", "22003"))
+		return 1;
+	if (SQLDescribeCol(hstmt, 1, name, sizeof(name), &len, &type, &size, &scale, &nullable) != SQL_SUCCESS
+			|| type != SQL_BIT || size != 1) {
+		fprintf(stderr, "SQLDescribeCol(Discontinued) = type %d, size %d, expected %d, 1\n",
+				type, (int)size, SQL_BIT);
+		return 1;
+	}
+	/* SQLFetch stores a bound column the same way */
+	memset(bound, 0xA5, sizeof(bound));
+	SQLFreeStmt(hstmt, SQL_CLOSE);
+	if (SQLExecDirect(hstmt, (SQLCHAR *)"SELECT Discontinued FROM Products WHERE ProductID = 5", SQL_NTS) != SQL_SUCCESS
+			|| SQLBindCol(hstmt, 1, SQL_C_BIT, bound, 1, &ind) != SQL_SUCCESS
+			|| SQLFetch(hstmt) != SQL_SUCCESS) {
+		printStatementError(hstmt, "bound SQL_C_BIT");
+		return 1;
+	}
+	if (bound[0] != 1 || bound[1] != 0xA5 || ind != 1) {
+		fprintf(stderr, "bound SQL_C_BIT: bytes %02x %02x, length %d\n", bound[0], bound[1], (int)ind);
+		return 1;
+	}
+	if (check_get_data(hstmt, "SQL_ARD_TYPE", SQL_ARD_TYPE, 1, SQL_SUCCESS, &bit, 1, 1))
+		return 1;
+	/* an integer column fits in a bit only if it holds 0 or 1 */
+	if (exec_and_fetch(hstmt, "SELECT ProductID FROM Products WHERE ProductID = 1")
+			|| check_get_data(hstmt, "1 as SQL_C_BIT", SQL_C_BIT, 1, SQL_SUCCESS, &bit, 1, 1)
+			|| exec_and_fetch(hstmt, "SELECT ProductID FROM Products WHERE ProductID = 5")
+			|| check_get_data(hstmt, "5 as SQL_C_BIT", SQL_C_BIT, 1, SQL_ERROR, "", 0, 0)
+			|| check_sqlstate(hstmt, "5 as SQL_C_BIT", "22003"))
+		return 1;
+	SQLFreeStmt(hstmt, SQL_CLOSE);
+	printf("Boolean column test passed.\n");
+	return 0;
+}
+
+/* Date/Time columns must be returned in the structure the caller asked for */
+static int test_get_data_datetime(HSTMT hstmt)
+{
+	DATE_STRUCT date;
+	TIME_STRUCT time;
+	TIMESTAMP_STRUCT ts;
+
+	memset(&date, 0, sizeof(date));
+	memset(&time, 0, sizeof(time));
+	memset(&ts, 0, sizeof(ts));
+	ts.year = date.year = 1994;
+	ts.month = date.month = 8;
+	ts.day = date.day = 4;
+
+	printf("\nTesting SQLGetData on a Date/Time column...\n");
+	if (exec_and_fetch(hstmt, "SELECT OrderDate FROM Orders WHERE OrderID = 10248"))
+		return 1;
+	if (check_get_data(hstmt, "SQL_C_TYPE_DATE", SQL_C_TYPE_DATE, sizeof(date), SQL_SUCCESS, &date, sizeof(date), sizeof(date))
+			|| check_get_data(hstmt, "SQL_C_TYPE_TIME", SQL_C_TYPE_TIME, sizeof(time), SQL_SUCCESS, &time, sizeof(time), sizeof(time))
+			|| check_get_data(hstmt, "SQL_C_TYPE_TIMESTAMP", SQL_C_TYPE_TIMESTAMP, sizeof(ts), SQL_SUCCESS, &ts, sizeof(ts), sizeof(ts))
+			|| check_get_data(hstmt, "SQL_C_BINARY", SQL_C_BINARY, sizeof(ts), SQL_SUCCESS, &ts, sizeof(ts), sizeof(ts))
+			|| check_get_data(hstmt, "SQL_C_BINARY into 4 bytes", SQL_C_BINARY, 4, SQL_ERROR, "", 0, 0)
+			|| check_sqlstate(hstmt, "SQL_C_BINARY into 4 bytes", "22003")
+			|| check_get_data(hstmt, "SQL_C_SLONG", SQL_C_SLONG, 4, SQL_ERROR, "", 0, 0)
+			|| check_sqlstate(hstmt, "SQL_C_SLONG", "07006"))
+		return 1;
+	SQLFreeStmt(hstmt, SQL_CLOSE);
+	printf("Date/Time column test passed.\n");
+	return 0;
+}
+
+/* A buffer smaller than one SQLWCHAR has no room for the terminator */
+static int test_get_data_short_wchar(HSTMT hstmt)
+{
+	printf("\nTesting SQLGetData with a 1 byte SQL_C_WCHAR buffer...\n");
+	if (exec_and_fetch(hstmt, "SELECT CompanyName FROM Shippers WHERE ShipperID = 2"))
+		return 1;
+	if (check_get_data(hstmt, "SQL_C_WCHAR into 1 byte", SQL_C_WCHAR, 1, SQL_SUCCESS_WITH_INFO, "", 0, 14 * sizeof(SQLWCHAR))
+			|| check_sqlstate(hstmt, "SQL_C_WCHAR into 1 byte", "01004"))
+		return 1;
+	SQLFreeStmt(hstmt, SQL_CLOSE);
+	printf("Short SQL_C_WCHAR buffer test passed.\n");
 	return 0;
 }
 
@@ -1035,6 +1188,15 @@ int i;
 		return 1;
 
 	if (test_precision_scale(hstmt))
+		return 1;
+
+	if (test_get_data_bool(hstmt))
+		return 1;
+
+	if (test_get_data_datetime(hstmt))
+		return 1;
+
+	if (test_get_data_short_wchar(hstmt))
 		return 1;
 
 	if (test_exact_numeric_conversions(hstmt))
