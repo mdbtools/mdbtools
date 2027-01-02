@@ -909,6 +909,20 @@ static int test_get_data_datetime(HSTMT hstmt)
 	return 0;
 }
 
+/* A buffer smaller than one SQLWCHAR has no room for the terminator */
+static int test_get_data_short_wchar(HSTMT hstmt)
+{
+	printf("\nTesting SQLGetData with a 1 byte SQL_C_WCHAR buffer...\n");
+	if (exec_and_fetch(hstmt, "SELECT CompanyName FROM Shippers WHERE ShipperID = 2"))
+		return 1;
+	if (check_get_data(hstmt, "SQL_C_WCHAR into 1 byte", SQL_C_WCHAR, 1, SQL_SUCCESS_WITH_INFO, "", 0, 14 * sizeof(SQLWCHAR))
+			|| check_sqlstate(hstmt, "SQL_C_WCHAR into 1 byte", "01004"))
+		return 1;
+	SQLFreeStmt(hstmt, SQL_CLOSE);
+	printf("Short SQL_C_WCHAR buffer test passed.\n");
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 int i;
@@ -1180,6 +1194,9 @@ int i;
 		return 1;
 
 	if (test_get_data_datetime(hstmt))
+		return 1;
+
+	if (test_get_data_short_wchar(hstmt))
 		return 1;
 
 	if (test_exact_numeric_conversions(hstmt))

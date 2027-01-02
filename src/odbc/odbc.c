@@ -2417,9 +2417,10 @@ SQLRETURN SQL_API SQLGetData(
 			if (pcbValue) {
 				*pcbValue = (len - stmt->pos) * charsize;
 			}
-			if (cbValueMax == 0) {
+			if (cbValueMax < (SQLLEN)charsize) { // no room for the terminator
 				free(wstr); wstr = NULL;
 				free(str); str = NULL;
+				strcpy(stmt->sqlState, "01004"); // truncated
 				return SQL_SUCCESS_WITH_INFO;
 			}
 
